@@ -167,12 +167,20 @@ export async function conformBookClose(db: Database, payload: unknown, notes: st
   const periods = await db
     .select({ month: t.dimPeriod.periodMonth, isClosed: t.dimPeriod.isClosed, closedBy: t.dimPeriod.closedBy })
     .from(t.dimPeriod);
+  // Only a month that holds figures is closed. A closed period refuses writes
+  // at the database, so closing empty history froze it empty; such a month is
+  // reopened here and closes on the pull that loads it (this step runs last).
+  const withFigures = new Set(
+    (await db.selectDistinct({ month: t.factPlActual.periodMonth }).from(t.factPlActual)).map((row) =>
+      String(row.month).slice(0, 10),
+    ),
+  );
   let changed = 0;
   for (const period of periods) {
     const month = String(period.month).slice(0, 10);
     const [year, monthOfYear] = month.split('-').map(Number) as [number, number];
     const lastDay = new Date(Date.UTC(year, monthOfYear, 0)).toISOString().slice(0, 10);
-    const shouldBeClosed = lastDay <= closeDate;
+    const shouldBeClosed = lastDay <= closeDate && withFigures.has(month);
     if (shouldBeClosed && !period.isClosed) {
       await db
         .update(t.dimPeriod)
