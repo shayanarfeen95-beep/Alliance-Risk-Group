@@ -1,6 +1,6 @@
 import 'server-only';
 import Decimal from 'decimal.js';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import type { Database } from '@/lib/db/client';
 import * as t from '@/lib/db/schema';
 import { rollUpGl, type ReportingLine } from './rollup';
@@ -181,6 +181,13 @@ export async function conformBookClose(db: Database, payload: unknown, notes: st
     const [year, monthOfYear] = month.split('-').map(Number) as [number, number];
     const lastDay = new Date(Date.UTC(year, monthOfYear, 0)).toISOString().slice(0, 10);
     const shouldBeClosed = lastDay <= closeDate && withFigures.has(month);
+    // A month before the closing date with no figures was fetched but never
+    // written; its fingerprint must not let the next pull skip it.
+    if (lastDay <= closeDate && !withFigures.has(month) && !period.isClosed) {
+      await db
+        .delete(t.syncFingerprint)
+        .where(and(eq(t.syncFingerprint.sourceSystem, 'QBO'), eq(t.syncFingerprint.scope, month)));
+    }
     if (shouldBeClosed && !period.isClosed) {
       await db
         .update(t.dimPeriod)
@@ -189,6 +196,12 @@ export async function conformBookClose(db: Database, payload: unknown, notes: st
       changed += 1;
     } else if (!shouldBeClosed && period.isClosed && period.closedBy === null) {
       await db.update(t.dimPeriod).set({ isClosed: false, closedAt: null }).where(eq(t.dimPeriod.periodMonth, month));
+      // Forget what an earlier fetch saw for the month: it was fetched while
+      // closed and never written, and its fingerprint would otherwise make the
+      // next pull skip it as already loaded.
+      await db
+        .delete(t.syncFingerprint)
+        .where(and(eq(t.syncFingerprint.sourceSystem, 'QBO'), eq(t.syncFingerprint.scope, month)));
       changed += 1;
     }
   }
