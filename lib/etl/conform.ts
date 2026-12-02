@@ -285,6 +285,25 @@ export async function conformCustomerIncome(
   return values.length;
 }
 
+/** Whether a monthly report entity already holds figures for the month. */
+async function monthAlreadyLoaded(db: Database, entity: string, month: string): Promise<boolean> {
+  const table =
+    entity === 'profit_and_loss'
+      ? t.factPlActual
+      : entity === 'balance_sheet'
+        ? t.factBsActual
+        : entity === 'trial_balance'
+          ? t.factCompanyTotal
+          : null;
+  if (!table) return true;
+  const [row] = await db
+    .select({ month: table.periodMonth })
+    .from(table)
+    .where(eq(table.periodMonth, month))
+    .limit(1);
+  return Boolean(row);
+}
+
 /** Periods are a dimension with a foreign key; a month must exist to be written. */
 async function ensurePeriods(db: Database, months: string[]): Promise<Set<string>> {
   const closed = new Set<string>();
@@ -3323,7 +3342,11 @@ async function conformInTransaction(
     const closed = months.length ? await ensurePeriods(db, months) : new Set<string>();
 
     for (const record of batch.records) {
-      if (closed.has(record.key)) {
+      // A closed month is not rewritten — but one that was never loaded is
+      // loaded once. QuickBooks' closing date (book_close) marks every month
+      // up to it closed, including history nobody had pulled yet; treating
+      // those as frozen left 2023 empty when history back to 2020 was loaded.
+      if (closed.has(record.key) && (await monthAlreadyLoaded(db, batch.entity, record.key))) {
         notes.push(`${record.key.slice(0, 7)} is closed and was left untouched.`);
         continue;
       }
