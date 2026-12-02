@@ -55,8 +55,27 @@ export async function sharePointConnection(db?: Database): Promise<{ connectedAc
   return id ? { connectedAccountId: id, label: credential?.accountLabel ?? null } : null;
 }
 
+/**
+ * Which API path prefix the connection answers on. Through Microsoft Graph it is
+ * /v1.0; a SharePoint-scoped connection (the tenant's own host) serves the same
+ * drive API under /_api/v2.0. Tried in that order, and the one that works kept.
+ */
+let apiPrefix: '/v1.0' | '/_api/v2.0' | null = null;
+
 async function graph<T>(connectedAccountId: string, endpoint: string, query?: Record<string, string>): Promise<T> {
-  return proxy<T>({ connectedAccountId, endpoint, method: 'GET', query });
+  const path = endpoint.replace(/^\/v1\.0/, '');
+  const prefixes = apiPrefix ? [apiPrefix] : (['/v1.0', '/_api/v2.0'] as const);
+  let lastError: unknown;
+  for (const prefix of prefixes) {
+    try {
+      const result = await proxy<T>({ connectedAccountId, endpoint: `${prefix}${path}`, method: 'GET', query });
+      apiPrefix = prefix;
+      return result;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error(String(lastError));
 }
 
 /** Graph's "shares" token for a sharing or browser link. */
