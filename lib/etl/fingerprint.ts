@@ -7,6 +7,21 @@ import { monthsInWindow, type FetchWindow, type RawBatch, type SourceConnector }
 import { addMonths, type MonthKey } from '@/lib/semantic/periods';
 
 /**
+ * False only for a CLOSED month that holds no figures — one a pull fetched
+ * while it was closed and so never wrote. Lazy import keeps the graph flat.
+ */
+async function loaded(db: Database, entity: string, month: string): Promise<boolean> {
+  const [period] = await db
+    .select({ isClosed: t.dimPeriod.isClosed })
+    .from(t.dimPeriod)
+    .where(eq(t.dimPeriod.periodMonth, month))
+    .limit(1);
+  if (!period?.isClosed) return true;
+  const { monthAlreadyLoaded } = await import('./conform');
+  return monthAlreadyLoaded(db, entity, month);
+}
+
+/**
  * Importing only what is new or changed.
  *
  * Every pull used to re-import every month in its window — a year of closed,
@@ -304,7 +319,9 @@ export async function compareBatch(
       const hash = contentHash(record.payload, salt);
       hashes.set(record.key, hash);
       const before = prints.get(record.key);
-      if (incremental && before?.contentHash === hash) {
+      // Unchanged only if it is also loaded: a month fetched before but not
+      // written (it was closed and empty, say) must still be imported.
+      if (incremental && before?.contentHash === hash && (source !== 'QBO' || (await loaded(db, entity, record.key)))) {
         unchanged.push(record.key);
         continue;
       }

@@ -286,7 +286,7 @@ export async function conformCustomerIncome(
 }
 
 /** Whether a monthly report entity already holds figures for the month. */
-async function monthAlreadyLoaded(db: Database, entity: string, month: string): Promise<boolean> {
+export async function monthAlreadyLoaded(db: Database, entity: string, month: string): Promise<boolean> {
   const table =
     entity === 'profit_and_loss'
       ? t.factPlActual
