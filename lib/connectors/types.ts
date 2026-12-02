@@ -11,7 +11,7 @@
  * call.
  */
 
-export type SourceSystemCode = 'QBO' | 'HUBSPOT' | 'SHEETS' | 'UPLOAD' | 'MANUAL' | 'SEED';
+export type SourceSystemCode = 'QBO' | 'HUBSPOT' | 'SHEETS' | 'UPLOAD' | 'MANUAL' | 'SEED' | 'SHAREPOINT';
 
 export interface FetchWindow {
   /** First day of the first month, inclusive. */

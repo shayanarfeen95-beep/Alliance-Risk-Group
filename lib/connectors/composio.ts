@@ -38,6 +38,7 @@ export const COMPOSIO_TOOLKITS = {
   QBO: { slug: 'quickbooks', label: 'QuickBooks', signIn: 'Sign in with QuickBooks' },
   HUBSPOT: { slug: 'hubspot', label: 'HubSpot', signIn: 'Sign in with HubSpot' },
   SHEETS: { slug: 'googlesheets', label: 'Google Sheets', signIn: 'Sign in with Google' },
+  SHAREPOINT: { slug: 'share_point', label: 'SharePoint', signIn: 'Sign in with Microsoft 365' },
 } as const;
 
 export type ComposioSource = keyof typeof COMPOSIO_TOOLKITS;

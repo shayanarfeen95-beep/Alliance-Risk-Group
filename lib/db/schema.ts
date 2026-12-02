@@ -21,6 +21,7 @@
  */
 import { sql } from 'drizzle-orm';
 import {
+  bigint,
   boolean,
   check,
   date,
@@ -33,6 +34,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
 } from 'drizzle-orm/pg-core';
@@ -62,6 +64,7 @@ export const sourceSystem = pgEnum('source_system', [
   'UPLOAD',
   'MANUAL',
   'SEED',
+  'SHAREPOINT',
 ]);
 
 /** The five reporting lines the Excel carries per division per month. */
@@ -1334,4 +1337,51 @@ export const oauthState = pgTable(
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
   },
   (t) => [index('oauth_state_expiry_idx').on(t.expiresAt)],
+);
+
+// ---------------------------------------------------------------------------
+// SharePoint — only the files and folders Westport registers
+// ---------------------------------------------------------------------------
+
+export const sharepointSource = pgTable('sharepoint_source', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  url: text('url').notNull(),
+  label: text('label'),
+  /** budget | forecast | tenx | reference */
+  purpose: text('purpose').notNull().default('reference'),
+  /** file | folder, once resolved. */
+  kind: text('kind'),
+  name: text('name'),
+  driveId: text('drive_id'),
+  itemId: text('item_id'),
+  addedBy: uuid('added_by').references(() => users.id),
+  addedAt: timestamp('added_at', { withTimezone: true }).notNull().defaultNow(),
+  lastReadAt: timestamp('last_read_at', { withTimezone: true }),
+  lastError: text('last_error'),
+});
+
+export const sharepointDocument = pgTable(
+  'sharepoint_document',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    sourceId: uuid('source_id')
+      .notNull()
+      .references(() => sharepointSource.id, { onDelete: 'cascade' }),
+    driveId: text('drive_id').notNull(),
+    itemId: text('item_id').notNull(),
+    name: text('name').notNull(),
+    path: text('path'),
+    size: bigint('size', { mode: 'number' }),
+    modifiedAt: timestamp('modified_at', { withTimezone: true }),
+    webUrl: text('web_url'),
+    etag: text('etag'),
+    /** One line: what the file holds. */
+    summary: text('summary'),
+    /** { kind: 'table', rows } or { kind: 'text', text } — what the assistant reads. */
+    preview: jsonb('preview'),
+    /** Modified in SharePoint since it was last read. */
+    changed: boolean('changed').notNull().default(false),
+    readAt: timestamp('read_at', { withTimezone: true }),
+  },
+  (t) => [unique('sharepoint_document_item_uq').on(t.sourceId, t.driveId, t.itemId)],
 );

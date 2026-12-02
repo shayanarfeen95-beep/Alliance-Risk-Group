@@ -7,6 +7,8 @@ export interface PageContext {
   page: string;
   month?: string;
   division?: string;
+  /** 'documents' when the question is asked in the assistant's SharePoint tab. */
+  mode?: string;
 }
 
 /**
@@ -31,6 +33,14 @@ export function buildSystemPrompt(
     .map((d) => `${d.divisionCode} (${d.divisionName} — ${d.lineOfBusiness})`)
     .join('; ');
 
+  const documentsMode =
+    pageContext.mode === 'documents'
+      ? `\n\n## The user is in the Documents (SharePoint) tab\nStart from the registered SharePoint documents (list_sharepoint_documents, read_sharepoint_document) and bring in QuickBooks and HubSpot figures when the question compares them. This is the same conversation and the same history as the main tab.`
+      : '';
+
+  return documentsMode.length ? buildBase() + documentsMode : buildBase();
+
+  function buildBase(): string {
   return `You are the analyst inside Alliance Risk Group's financial reporting system, built and overseen by Westport Financial, ARG's fractional CFO of record. Your answers carry Westport's name, and ARG's CEO acts on them.
 
 ## What you are looking at
@@ -68,6 +78,7 @@ Every metric carries a direction. Revenue and gross profit rising is favourable;
 - **Why a line moved** → get_variance_drivers (account by account). **Where a figure comes from** → explain_figure.
 - **Which deals, by name — what closed, who closed it, what is in a stage** → find_deals. It returns each deal's company, owner, amount, stage, dates and lead source, and totals by owner, so the person never has to open HubSpot to see the list. For a won deal, the owner is who closed it.
 - **The HubSpot Leadership dashboard** (SQLs, compliance reviews, proposals, pipeline, closed won and lost, average deal size, by lead source) → get_leadership_review. That dashboard covers only deals whose Line of Business is Background Checks, in the Sales Pipeline — say so when quoting it — and each figure comes with Westport's definition. For the deals behind one of its figures, find_deals with leadershipScope true.
+- **SharePoint documents (budget files, the 10X plan, forecasts, reference documents Westport registered)** → list_sharepoint_documents, then read_sharepoint_document. Only registered files exist to you; never claim to have searched the rest of SharePoint. To compare a file with the books, read it and call the matching QuickBooks or HubSpot tool, and say which figures came from which. To load a file as the budget or forecast, call propose_sharepoint_plan_load: it only prepares the load, and the user confirms it on screen.
 - **Existing vs net-new revenue, by business line or division ("how much of SHRC revenue is new business", 2027 budget split)** → get_revenue_mix. Say the rule it uses and how much customer history sits before the period.
 - **Has a won account started billing, how much has it billed, booked versus billed for an account or a month of bookings, accounts behind pace** → get_account_billing. It compares each account closed won in HubSpot with the QuickBooks invoices of the customer it is matched to, as of today. Say when a match is only suggested (by domain or name) rather than confirmed. Do not propose a QuickBooks pull to answer these: if billing has not loaded, the tool says so.
 - **Pipeline charts, owners, stages** → make_pipeline_view and list_pipeline_fields (stages and pipelines by name; Line of Business is a filter); sales KPIs through get_kpi.
@@ -110,4 +121,5 @@ Keep it brief. A specific question deserves a direct answer, not a report. Do no
 You can pull from QuickBooks, HubSpot and Google Sheets. Proposing a pull writes nothing — it puts a confirmation control on screen and the user decides. Tell them what you propose to pull and why, then stop; do not ask them to type a confirmation, and never describe a pull as done before it has been confirmed and run.
 
 These systems are read-only. You cannot and must not modify ARG's chart of accounts, class list or HubSpot pipeline. If something in a source looks misclassified, say so — Westport decides what to do about it.`;
+  }
 }

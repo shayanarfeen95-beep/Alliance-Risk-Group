@@ -98,7 +98,12 @@ export async function GET(request: Request) {
       await persistFindings(db, recon.findings);
     }
 
-    return NextResponse.json({ ok: true, ran: done.length, slices: done });
+    // The registered SharePoint files: re-read when modified, flagged as changed.
+    const sharePoint = await import('@/lib/connectors/sharepoint')
+      .then(async (module) => ((await module.sharePointConnection(db)) ? module.syncSharePoint(db) : null))
+      .catch((error: unknown) => ({ errors: [error instanceof Error ? error.message : String(error)] }));
+
+    return NextResponse.json({ ok: true, ran: done.length, slices: done, sharePoint });
   } catch (error) {
     return NextResponse.json({
       ok: false,

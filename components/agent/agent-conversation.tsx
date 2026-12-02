@@ -43,6 +43,7 @@ export interface PageContext {
   page: string;
   month?: string;
   division?: string;
+  mode?: string;
 }
 
 export interface AgentCitation {
@@ -110,6 +111,18 @@ const SUGGESTION_GROUPS: Array<{ label: string; items: string[] }> = [
   },
 ];
 
+const DOCUMENT_SUGGESTIONS = [
+  {
+    label: 'SharePoint documents',
+    items: [
+      'Which SharePoint documents are registered, and which changed since they were last read?',
+      'Compare the 2027 budget file in SharePoint with this year’s actuals by division',
+      'Load the budget file from SharePoint as the 2027 budget',
+      'What does the 10X plan file say about SHRC revenue targets?',
+    ],
+  },
+];
+
 export function AgentConversation({ pageContext }: { pageContext: PageContext }) {
   const [messages, setMessages] = useState<AgentMessage[]>([]);
   const [input, setInput] = useState('');
@@ -119,6 +132,9 @@ export function AgentConversation({ pageContext }: { pageContext: PageContext })
   // it disappeared!" The open chat survives a reload and a change of page, and
   // every earlier chat can be listed and reopened.
   const [threadId, setThreadId] = useState<string | null>(null);
+  // The Documents tab: the same assistant and the same chat, starting from the
+  // SharePoint files Westport registered.
+  const [mode, setMode] = useState<'data' | 'documents'>('data');
   const [showHistory, setShowHistory] = useState(false);
   const [threads, setThreads] = useState<ChatThread[] | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -242,7 +258,7 @@ export function AgentConversation({ pageContext }: { pageContext: PageContext })
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           messages: history.map((m) => ({ role: m.role, content: m.content })),
-          pageContext,
+          pageContext: { ...pageContext, mode },
           threadId: threadId ?? undefined,
         }),
         signal: controller.signal,
@@ -408,6 +424,30 @@ export function AgentConversation({ pageContext }: { pageContext: PageContext })
         >
           <History size={12} aria-hidden /> {showHistory ? 'Back to chat' : 'Chat history'}
         </button>
+        <div className="ml-1 inline-flex rounded-[6px] border p-0.5" style={{ borderColor: 'var(--border)' }} role="tablist">
+          {(
+            [
+              ['data', 'All data'],
+              ['documents', 'SharePoint'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              aria-selected={mode === id}
+              onClick={() => setMode(id)}
+              title={id === 'documents' ? 'Ask about the SharePoint files Westport registered — same chat, same history' : 'QuickBooks, HubSpot and every dashboard'}
+              className="rounded-[4px] px-2 py-0.5 text-[10.5px] font-medium"
+              style={{
+                background: mode === id ? 'var(--text-primary)' : 'transparent',
+                color: mode === id ? 'var(--text-inverse)' : 'var(--text-secondary)',
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         <button
           type="button"
           onClick={newChat}
@@ -481,7 +521,7 @@ export function AgentConversation({ pageContext }: { pageContext: PageContext })
               </p>
             </div>
 
-            {SUGGESTION_GROUPS.map((group) => (
+            {(mode === 'documents' ? DOCUMENT_SUGGESTIONS : SUGGESTION_GROUPS).map((group) => (
               <div key={group.label}>
                 <p className="mb-1.5 text-[10.5px] font-medium uppercase tracking-wide text-[var(--text-muted)]">
                   {group.label}

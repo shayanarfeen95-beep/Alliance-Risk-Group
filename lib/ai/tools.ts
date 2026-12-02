@@ -15,6 +15,7 @@ import { companyPl, hasPl, isOtherClassCode, sumPl, key } from '@/lib/semantic/f
 import { connectorStatuses, getConnector, type SourceSystemCode } from '@/lib/connectors';
 import { executeViewSpec, viewSpecJsonSchema, ViewSpecError } from './viewspec';
 import { loadRevenueMix } from '@/lib/billing/revenue-mix';
+import { SHAREPOINT_TOOLS, confirmSharePointPlan } from './sharepoint-tools';
 import { executeSavedView, pipelineViewJsonSchema } from '@/lib/views/spec';
 import { listViews, saveView } from '@/lib/views/store';
 import type { ChartCardProps } from '@/components/charts/chart-card';
@@ -1907,6 +1908,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   getLeadershipReview,
   getAccountBilling,
   getRevenueMix,
+  ...SHAREPOINT_TOOLS,
   saveViewTool,
   listSavedViews,
   listSources,
@@ -1945,6 +1947,9 @@ export async function confirmExtraction(
   if (!run) {
     return { ok: false, message: 'That extraction is no longer awaiting confirmation.' };
   }
+
+  // Loading a budget or forecast from a registered SharePoint file.
+  if (run.entity === 'sharepoint_plan') return confirmSharePointPlan(db, user, run);
 
   const connector = getConnector(run.sourceSystem as SourceSystemCode);
   if (!(await connector.isConfigured())) {

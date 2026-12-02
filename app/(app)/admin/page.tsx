@@ -38,6 +38,9 @@ import { loadDataHealth } from '@/lib/etl/health';
 import { formatMonth } from '@/lib/semantic/periods';
 import { PlanUpload } from '@/components/admin/plan-upload';
 import { SystemsReference } from '@/components/admin/systems-reference';
+import { SharePointPanel } from '@/components/admin/sharepoint-panel';
+import { sharePointConnection } from '@/lib/connectors/sharepoint';
+import { isComposioConfigured } from '@/lib/connectors/composio';
 
 export const metadata: Metadata = { title: 'Admin' };
 export const dynamic = 'force-dynamic';
@@ -152,6 +155,7 @@ export default async function AdminPage({
       : []),
     { id: 'accounts', label: 'Account matching' },
     { id: 'plans', label: 'Budget upload' },
+    { id: 'sharepoint', label: 'SharePoint' },
     { id: 'systems', label: 'Systems & documents' },
     ...(canManageUsers ? [{ id: 'people', label: 'People & access', badge: String(userRows.length) }] : []),
     { id: 'settings', label: 'Settings', badge: awaiting.length ? String(awaiting.length) : undefined, badgeTone: 'warning' },
@@ -513,6 +517,8 @@ export default async function AdminPage({
 
       {tab === 'systems' ? <SystemsReference /> : null}
 
+      {tab === 'sharepoint' ? await sharePointTab(db, user) : null}
+
       {/* --- People -------------------------------------------------------- */}
       {tab === 'people' && canManageUsers ? (
         <Card padded>
@@ -732,5 +738,46 @@ async function accountMatchingTab(
       {model.unavailable ? <p className="text-[12px] text-[var(--text-muted)]">{model.unavailable}</p> : null}
       <AccountMatching rows={model.rows} customers={customers} canEdit={can(user, 'EDIT_MAPPINGS')} />
     </div>
+  );
+}
+
+/** Admin → SharePoint: the registered links and what was read from them. */
+async function sharePointTab(
+  db: Awaited<ReturnType<typeof getDb>>,
+  user: NonNullable<Awaited<ReturnType<typeof getSessionUser>>>,
+) {
+  const [connection, sources, documents] = await Promise.all([
+    sharePointConnection(db).catch(() => null),
+    db.select().from(t.sharepointSource).orderBy(t.sharepointSource.addedAt),
+    db.select().from(t.sharepointDocument),
+  ]);
+  return (
+    <SharePointPanel
+      connected={Boolean(connection)}
+      accountLabel={connection?.label ?? null}
+      composioReady={isComposioConfigured()}
+      canEdit={can(user, 'EDIT_MAPPINGS')}
+      sources={sources.map((source) => ({
+        id: source.id,
+        url: source.url,
+        label: source.label,
+        purpose: source.purpose,
+        kind: source.kind,
+        name: source.name,
+        lastReadAt: source.lastReadAt?.toISOString() ?? null,
+        lastError: source.lastError,
+        documents: documents
+          .filter((doc) => doc.sourceId === source.id)
+          .map((doc) => ({
+            id: doc.id,
+            name: doc.name,
+            path: doc.path,
+            summary: doc.summary,
+            modifiedAt: doc.modifiedAt?.toISOString() ?? null,
+            changed: doc.changed,
+            webUrl: doc.webUrl,
+          })),
+      }))}
+    />
   );
 }
