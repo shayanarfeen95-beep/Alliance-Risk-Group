@@ -27,6 +27,7 @@ import {
   normaliseName,
   suggestMatch,
   withoutAccountNumber,
+  accountNumberOf,
   type AccountBillingRow,
 } from '@/lib/billing/accounts';
 import { statedFigures, unsupportedFigures } from '@/lib/ai/figure-check';
@@ -344,5 +345,23 @@ describe('an answer with an unsourced figure', () => {
     expect(seen[1]).toMatch(/\$786,338/);
     expect(result.content).toBe('Receivables by customer are not available from the tools I have.');
     vi.doUnmock('@/lib/ai/provider');
+  });
+});
+
+describe('one QuickBooks account under several names', () => {
+  it('reads the account number a customer record is filed under', () => {
+    expect(accountNumberOf('10371 - Everleap Fertility')).toBe('10371');
+    expect(accountNumberOf('10371 - IVI America, LLC')).toBe('10371');
+    expect(accountNumberOf('10173-Perma')).toBe('10173');
+    expect(accountNumberOf('Perma')).toBeNull();
+  });
+
+  it('matches a HubSpot name with the new name in brackets', () => {
+    const customers = [
+      { customerId: 'E', displayName: '10371 - Everleap Fertility', companyName: null, fullyQualifiedName: null, parentId: null, emailDomain: null, webDomain: null },
+    ];
+    const byId = new Map(customers.map((c) => [c.customerId, c]));
+    const match = suggestMatch({ name: 'IVIRMA Global (Everleap Fertility)', domain: null, dealNames: [] }, customers, byId);
+    expect(match).toMatchObject({ method: 'NAME', customerId: 'E' });
   });
 });

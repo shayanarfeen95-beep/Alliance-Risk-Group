@@ -83,6 +83,11 @@ export interface AccountMatch {
    * name in each system.
    */
   reason?: string;
+  /**
+   * Other QuickBooks records under the same account number, whose billing is
+   * counted too — a renamed or duplicated customer.
+   */
+  relatedCustomers?: string[];
 }
 
 export interface AccountDeal {
@@ -192,6 +197,11 @@ export function withoutAccountNumber(value: string | null | undefined): string |
   return stripped && stripped !== value ? stripped : null;
 }
 
+/** The QuickBooks account number at the front of a customer name, if any. */
+export function accountNumberOf(value: string | null | undefined): string | null {
+  return value?.match(/^\s*(\d{4,6})(?=\s*[-–—:.]|\s|[A-Za-z])/)?.[1] ?? null;
+}
+
 const DELETED = /\(deleted\)\s*$/i;
 
 /** "Acme Corp - New Deal" → "Acme Corp": the account a deal name starts with. */
@@ -245,8 +255,11 @@ export function suggestMatch(
     }
   }
 
+  // "IVIRMA Global (Everleap Fertility)": the name in brackets is a name too.
+  const withAliases = (value: string | null) =>
+    value ? [value, value.replace(/\s*\([^)]*\)\s*/g, ' ').trim(), ...[...value.matchAll(/\(([^)]+)\)/g)].map((m) => m[1]!)] : [];
   const wanted = new Set(
-    [company.name, ...company.dealNames.map(accountPartOfDealName)].map(normaliseName).filter(Boolean),
+    [...withAliases(company.name), ...company.dealNames.map(accountPartOfDealName)].map(normaliseName).filter(Boolean),
   );
   const namesOf = (customer: CustomerRow) =>
     [customer.displayName, customer.companyName, customer.fullyQualifiedName?.split(':')[0]]
@@ -437,7 +450,21 @@ export async function loadAccountBilling(
   };
 
   const matchedIds = [...new Set([...matches.values()].map((match) => match.customerId).filter((id): id is string => Boolean(id)))];
-  const treeOf = new Map(matchedIds.map((id) => [id, subtree(id)]));
+  // Every QuickBooks record under the same account number is the same account:
+  // a rename (IVIRMA → Everleap Fertility, all "10371 - …"), a duplicate, a
+  // typo copy. Billing follows the account, not the one record matched.
+  const byNumber = new Map<string, string[]>();
+  for (const customer of customers) {
+    const number = accountNumberOf(customer.displayName);
+    if (number) byNumber.set(number, [...(byNumber.get(number) ?? []), customer.customerId]);
+  }
+  const siblingsOf = (id: string): string[] => {
+    const number = accountNumberOf(byId.get(id)?.displayName);
+    return number ? (byNumber.get(number) ?? [id]) : [id];
+  };
+  const treeOf = new Map(
+    matchedIds.map((id) => [id, [...new Set(siblingsOf(id).flatMap((sibling) => subtree(sibling)))]]),
+  );
   const allIds = [...new Set([...treeOf.values()].flat())];
 
   const earliestWon = won.reduce<Date | null>(
@@ -501,6 +528,10 @@ export async function loadAccountBilling(
     const invoices = match.customerId
       ? (treeOf.get(match.customerId) ?? []).flatMap((id) => invoicesOf.get(id) ?? [])
       : [];
+    if (match.customerId) {
+      const related = siblingsOf(match.customerId).filter((id) => id !== match.customerId);
+      if (related.length) match.relatedCustomers = related.map((id) => byId.get(id)?.displayName ?? id);
+    }
     const sinceWon = invoices.filter((invoice) => invoice.date >= wonOn);
     const yearBefore = day(new Date(new Date(`${wonOn}T00:00:00Z`).getTime() - 365 * DAY_MS));
     const before = invoices.filter((invoice) => invoice.date < wonOn && invoice.date >= yearBefore);

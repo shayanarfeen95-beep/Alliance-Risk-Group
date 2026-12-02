@@ -1785,6 +1785,8 @@ const getAccountBilling: ToolDefinition = {
           lastInvoice: row.lastInvoice,
           status: BILLING_STATUS_LABEL[row.status],
           quickbooksCustomer: row.match.customerName,
+          alsoCountedSameAccountNumber: row.match.relatedCustomers,
+          whyNoMatch: row.match.reason,
           matchedBy:
             row.match.method === 'CONFIRMED'
               ? 'confirmed by Westport'

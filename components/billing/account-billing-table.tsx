@@ -276,6 +276,11 @@ function AccountDetail({ row }: { row: AccountBillingRow }) {
         </table>
         <p className="mt-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
           QuickBooks customer: <strong>{row.match.customerName ?? 'none'}</strong> ({MATCH_LABEL[row.match.method]}).{' '}
+          {row.match.relatedCustomers?.length ? (
+            <span className="block text-[var(--text-secondary)]">
+              Also counted — the same QuickBooks account number: {row.match.relatedCustomers.join(' · ')}
+            </span>
+          ) : null}
           {row.match.reason ? <span className="block text-[var(--text-secondary)]">Why: {row.match.reason}</span> : null}
           {row.match.suggestions.length ? (
             <span className="block text-[var(--text-secondary)]">
