@@ -68,13 +68,13 @@ describe('revenue mix', () => {
     const mix = await loadRevenueMix(harness.db, session, { months });
     const shrc = mix.lines.find((line) => line.key === 'SHRC')!;
     expect(shrc).toMatchObject({ total: 5000, existing: 3000, netNew: 2000, existingCustomers: 1, newCustomers: 1 });
-    // Acme is new to LITS.
-    expect(mix.lines.find((line) => line.key === 'LITS')).toMatchObject({ total: 500, netNew: 500 });
+    // Acme is new to LITS but not to ARG: growth from an existing customer (cross-sell), not a new logo.
+    expect(mix.lines.find((line) => line.key === 'LITS')).toMatchObject({ total: 500, netNew: 0, existingGrowth: 500, crossSell: 500 });
     // Revenue on no class still counts.
     expect(mix.lines.find((line) => line.key === 'NO_CLASS')).toMatchObject({ total: 700 });
   });
 
-  it('counts cross-sell as existing at ARG Total, and growth against last year', async () => {
+  it('counts only customers new to ARG as new logos, and growth against last year', async () => {
     const mix = await loadRevenueMix(harness.db, session, { months });
     expect(mix.total).toMatchObject({ total: 6200, existing: 3500, netNew: 2700 });
     expect(mix.total.existingPriorYear).toBe(0);
@@ -121,4 +121,54 @@ describe('revenue mix', () => {
     expect(written).toBe(2);
     expect(notes[0]).toMatch(/2 customers billed \$1650/);
   });
+
+  it('treats every QuickBooks record under one account number as one customer, and bridges from last year', async () => {
+    const other = await createTestDb();
+    try {
+      await other.db.insert(t.dimQboCustomer).values([
+        { customerId: 'c-old', displayName: '9663 - Centrica Business Solutions Services, Inc.', active: true },
+        { customerId: 'c-new', displayName: '9663 - SmartWatt Energy, Inc.', active: true },
+        { customerId: 'grow', displayName: '1200 - Grower LLC', active: true },
+        { customerId: 'shrink', displayName: '1300 - Shrinker LLC', active: true },
+        { customerId: 'gone', displayName: '1400 - Gone LLC', active: true },
+        { customerId: 'fresh', displayName: '1500 - Fresh Logo LLC', active: true },
+      ]);
+      await other.db.insert(t.factCustomerRevenue).values([
+        // Centrica billed SHRC in 2025 on one record and in 2026 on another under the same number.
+        row('2025-02-01', 'c1', 'SHRC', 'c-old', 21950),
+        row('2026-04-01', 'c1', 'SHRC', 'c-new', 30000),
+        row('2025-02-01', 'c1', 'SHRC', 'grow', 1000),
+        row('2026-02-01', 'c1', 'SHRC', 'grow', 1600),
+        row('2025-03-01', 'c1', 'SHRC', 'shrink', 900),
+        row('2026-03-01', 'c1', 'SHRC', 'shrink', 400),
+        row('2025-01-01', 'c1', 'SHRC', 'gone', 500),
+        row('2026-05-01', 'c1', 'SHRC', 'fresh', 2500),
+      ]);
+      const mix = await loadRevenueMix(other.db, session, {
+        months: ['2026-01-01', '2026-02-01', '2026-03-01', '2026-04-01', '2026-05-01', '2026-06-01'] as never[],
+      });
+      const shrc = mix.lines.find((line) => line.key === 'SHRC')!;
+      expect(shrc).toMatchObject({
+        priorYearTotal: 24350,
+        total: 34500,
+        netNew: 2500,
+        newCustomers: 1,
+        existingBase: 21950 + 1000 + 400,
+        existingGrowth: 8050 + 600,
+        existingDecline: 500,
+        lostRevenue: 500,
+        lostCustomers: 1,
+        crossSell: 0,
+      });
+      // The bridge adds up.
+      expect(shrc.priorYearTotal - shrc.lostRevenue - shrc.existingDecline + shrc.existingGrowth + shrc.netNew).toBe(shrc.total);
+      expect(mix.topNew.map((c) => c.name)).toEqual(['1500 - Fresh Logo LLC']);
+      const centrica = mix.customers.find((c) => c.customerId === 'acct:9663')!;
+      expect(centrica).toMatchObject({ kind: 'existing', firstMonth: '2025-02', name: '9663 - SmartWatt Energy, Inc.' });
+      expect(centrica.alsoIncludes).toEqual(['9663 - Centrica Business Solutions Services, Inc.']);
+      expect(mix.topDecline.map((c) => c.kind)).toContain('lost');
+    } finally {
+      await other.close();
+    }
+  }, 180_000);
 });

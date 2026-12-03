@@ -1623,14 +1623,14 @@ const getLeadershipReview: ToolDefinition = {
  * customer it is matched to. Nothing here is computed by the model.
  */
 /**
- * Existing customers against net-new revenue, by business line — the Revenue
- * mix page. Westport asked the assistant this ("SHRC work … then just
+ * The revenue picture — existing base, growth from existing customers, new
+ * logos — by business line: the Revenue mix page. Westport asked the assistant this ("SHRC work … then just
  * Background Screening") and it had nothing to answer from.
  */
 const getRevenueMix: ToolDefinition = {
   name: 'get_revenue_mix',
   description:
-    'Of total revenue, how much came from EXISTING customers and how much is NET NEW, by business line (QuickBooks class grouped into ARG divisions such as SHRC, LITS, Claims), for any months — plus existing-customer growth against the same months last year, the largest net-new customers, and the existing customers growing or declining most. Existing = the customer earned income in that business line in an earlier month; at ARG Total, in any line. From QuickBooks Income by Customer, accrual basis. Use for "existing vs new revenue", "how much of SHRC revenue is new business", "net new by division for the 2027 budget".',
+    'The revenue picture by business line (QuickBooks classes grouped into ARG divisions such as SHRC, LITS, Claims), for any months, in three parts: EXISTING BASE (existing customers up to what they billed in the same months last year), GROWTH FROM EXISTING customers (above last year, including an existing customer starting in a new line = cross-sell) and NEW LOGOS = true net new (customers that never billed ARG in any line before the period). Plus a bridge from the same months last year (lost customers, existing billing less), the new-logo customers with their first-ever billing month, and the existing customers growing or declining most. A customer is a QuickBooks account number: renamed or duplicate records under one number (e.g. 9663 Centrica / SmartWatt) count as one. From QuickBooks Income by Customer, accrual basis. Use for "existing vs new revenue", "how much of SHRC revenue is new business", "growth from existing clients", "net new by division for the 2027 budget", and whether a given customer is new or existing.',
   input_schema: {
     type: 'object',
     additionalProperties: false,
@@ -1638,6 +1638,7 @@ const getRevenueMix: ToolDefinition = {
       from: { type: 'string', description: 'First month, YYYY-MM. Defaults to January of the reporting year.' },
       to: { type: 'string', description: 'Last month, YYYY-MM. Defaults to the reporting month.' },
       division: { type: 'string', description: 'A division code or name (e.g. "SHRC"); omit for every business line.' },
+      customer: { type: 'string', description: 'A customer name or QuickBooks account number (or part of one): returns how that customer is classified in each business line (existing / new logo / lost), its first-ever billing month and every QuickBooks record counted with it.' },
     },
   },
   async run(input, context) {
@@ -1669,14 +1670,22 @@ const getRevenueMix: ToolDefinition = {
     const line = (row: (typeof mix.lines)[number]) => ({
       businessLine: row.label,
       quickBooksClasses: row.classes,
+      sameMonthsLastYear: money(row.priorYearTotal),
       revenue: money(row.total),
-      existing: money(row.existing),
-      netNew: money(row.netNew),
-      existingShare: row.total ? `${Math.round((row.existing / row.total) * 100)}%` : null,
-      existingCustomers: row.existingCustomers,
-      newCustomers: row.newCustomers,
-      existingSameMonthsLastYear: money(row.existingPriorYear),
-      existingGrowth: money(row.existingGrowth),
+      existingBase: money(row.existingBase),
+      growthFromExisting: money(row.existingGrowth),
+      ofWhichCrossSellNewToThisLine: row.key === 'ARG_TOTAL' ? null : money(row.crossSell),
+      newLogos: money(row.netNew),
+      newLogoShare: row.total ? `${Math.round((row.netNew / row.total) * 100)}%` : null,
+      existingBillingLess: money(-row.existingDecline),
+      lostCustomersRevenue: money(-row.lostRevenue),
+      customers: { existing: row.existingCustomers, newLogos: row.newCustomers, lost: row.lostCustomers },
+    });
+    const customer = (c: (typeof mix.topNew)[number]) => ({
+      customer: c.name,
+      ...(c.alsoIncludes.length ? { sameAccountNumberAlso: c.alsoIncludes } : {}),
+      businessLine: c.line,
+      revenue: money(c.revenue),
     });
     return {
       result: {
@@ -1684,16 +1693,35 @@ const getRevenueMix: ToolDefinition = {
         unavailable: mix.unavailable,
         customerHistoryFrom: mix.historyFrom,
         monthsOfHistoryBeforePeriod: mix.monthsOfHistory,
-        rule: 'Existing = earned income in that business line in an earlier loaded month (at ARG Total: in any line). Net new = did not. Jobs count as their parent customer.',
+        rule:
+          'Customer = QuickBooks account number (records sharing a number count once; jobs count as parent). New logo = no income in ANY business line in any loaded month before the period (history from customerHistoryFrom). Existing base = existing customer revenue up to its same-months-last-year amount in that line; growth = above it. Same months last year − billing less − lost + growth + new logos = revenue. ARG Total nets each customer across lines.',
         total: line(mix.total),
         byBusinessLine: mix.lines.map(line),
-        byMonth: mix.byMonth.map((point) => ({ month: point.month.slice(0, 7), existing: money(point.existing), netNew: money(point.netNew) })),
-        largestNetNew: mix.topNew.map((c) => ({ customer: c.name, businessLine: c.line, revenue: money(c.revenue), firstBilled: c.firstMonth })),
-        existingGrowingMost: mix.topGrowth.map((c) => ({ customer: c.name, businessLine: c.line, revenue: money(c.revenue), sameMonthsLastYear: money(c.priorYear) })),
-        existingDecliningMost: mix.topDecline.map((c) => ({ customer: c.name, businessLine: c.line, revenue: money(c.revenue), sameMonthsLastYear: money(c.priorYear) })),
+        byMonth: mix.byMonth.map((point) => ({ month: point.month.slice(0, 7), existing: money(point.existing), newLogos: money(point.netNew) })),
+        largestNewLogos: mix.topNew.map((c) => ({ ...customer(c), firstEverBilled: c.firstMonth })),
+        existingGrowingMost: mix.topGrowth.map((c) => ({ ...customer(c), sameMonthsLastYear: money(c.priorYear) })),
+        existingDecliningOrLost: mix.topDecline.map((c) => ({ ...customer(c), sameMonthsLastYear: money(c.priorYear), lost: c.kind === 'lost' })),
         page: '/revenue-mix',
+        ...(typeof input.customer === 'string' && input.customer.trim()
+          ? {
+              customerLookup: (() => {
+                const needle = input.customer.trim().toLowerCase();
+                const found = mix.customers.filter((c) =>
+                  [c.name, ...c.alsoIncludes].some((name) => name.toLowerCase().includes(needle)),
+                );
+                return found.length
+                  ? found.slice(0, 20).map((c) => ({
+                      ...customer(c),
+                      classification: c.kind === 'new' ? 'new logo' : c.kind === 'lost' ? 'existing, no revenue this period' : 'existing',
+                      sameMonthsLastYear: money(c.priorYear),
+                      firstEverBilled: c.firstMonth,
+                    }))
+                  : `No customer matching "${input.customer}" billed in the period or the same months last year.`;
+              })(),
+            }
+          : {}),
       },
-      activity: `Split revenue into existing and net-new customers, ${from.slice(0, 7)} to ${to.slice(0, 7)}`,
+      activity: `Split revenue into existing base, growth and new logos, ${from.slice(0, 7)} to ${to.slice(0, 7)}`,
       citations: [{ label: 'Revenue (Income by Customer)', value: String(Math.round(mix.total.total)), source: 'QBO' }],
     };
   },

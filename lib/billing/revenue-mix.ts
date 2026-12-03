@@ -5,26 +5,37 @@ import type { Database } from '@/lib/db/client';
 import * as t from '@/lib/db/schema';
 import type { SemanticSession } from '@/lib/semantic/resolve';
 import type { MonthKey } from '@/lib/semantic/periods';
+import { accountNumberOf } from '@/lib/billing/accounts';
 
 /**
- * Revenue from existing customers against net-new ones, by business line.
+ * The revenue picture, by business line: existing customers' base, growth from
+ * existing customers, and true net new (new logos).
  *
- * Westport, November 2026, finalising the 2027 budget: "we are trying to
- * determine how much revenue will come from existing clients vs. net new … by
- * business line to track net new vs. existing client growth." And: "we have
- * some great existing client growth that should be categorized separately from
- * net new across each business line."
+ * Westport, November 2026, finalising the 2027 budget: "we have some great
+ * existing client growth that should be categorized separately from net new
+ * across each business line." And, 3 December 2026: "we want to be able to see
+ * a revenue picture showing us all components together (existing client
+ * revenue, any growth from existing clients and then true net new)."
  *
- * The rule, stated on every surface that shows it:
- *   - A customer is EXISTING in a business line when QuickBooks shows it
- *     earning income in that line in any loaded month before the period starts.
- *   - Otherwise its revenue in that line is NET NEW.
- *   - At ARG Total, existing means it earned in any line before the period: a
- *     customer new to one line but not to ARG is cross-sell, counted as existing.
- *   - Existing customers' growth is the period against the same months a year
- *     earlier.
- * Jobs (sub-customers) count as their parent. Accrual basis, from QuickBooks'
- * Income by Customer report, which ties to the P&L's income.
+ * The rules, stated on every surface that shows them:
+ *   - A CUSTOMER is a QuickBooks account number: every QuickBooks record that
+ *     starts with the same number (e.g. "9663 - Centrica Business Solutions…"
+ *     and "9663 - SmartWatt Energy") is one customer, so a renamed or re-created
+ *     record does not look like a new client. Records without a number stand
+ *     alone; jobs (sub-customers) count as their parent.
+ *   - NEW LOGO (true net new): the customer had no income in ANY business line
+ *     in any loaded month before the period. All its period revenue is new logo.
+ *   - Every other customer is EXISTING. Per business line, against the same
+ *     months a year earlier:
+ *       existing base = what it billed, up to last year's amount;
+ *       growth        = what it billed above last year's amount — including an
+ *                       existing customer starting in a new line (cross-sell);
+ *       decline       = how far it fell short of last year's amount;
+ *       lost          = last year's amount from existing customers with no
+ *                       revenue in the period.
+ *   - So: same months last year − lost − decline + growth + new logo = period.
+ * Accrual basis, from QuickBooks' Income by Customer report, which ties to the
+ * P&L's income.
  */
 
 export interface MixLine {
@@ -33,23 +44,39 @@ export interface MixLine {
   /** The QuickBooks class names that make it up. */
   classes: string[];
   total: number;
+  /** Existing customers' revenue: base + growth. */
   existing: number;
+  /** New-logo revenue: customers with no income before the period. */
   netNew: number;
+  /** Existing customers' revenue up to their same-months-last-year amount. */
+  existingBase: number;
+  /** Existing customers' revenue above last year's amount (cross-sell included). */
+  existingGrowth: number;
+  /** Of the growth: existing customers new to this business line. */
+  crossSell: number;
+  /** Existing customers billing less than last year: the shortfall. */
+  existingDecline: number;
+  /** Last year's revenue from existing customers with none in the period. */
+  lostRevenue: number;
+  /** Every customer's revenue in the same months a year earlier. */
+  priorYearTotal: number;
+  /** Existing customers' revenue in the same months a year earlier. */
+  existingPriorYear: number;
   existingCustomers: number;
   newCustomers: number;
-  /** The same customers' revenue in the same months a year earlier. */
-  existingPriorYear: number;
-  /** existing − existingPriorYear. */
-  existingGrowth: number;
+  lostCustomers: number;
 }
 
 export interface MixCustomer {
   customerId: string;
   name: string;
+  /** Other QuickBooks records under the same account number. */
+  alsoIncludes: string[];
   line: string;
   revenue: number;
   priorYear: number;
-  kind: 'existing' | 'new';
+  kind: 'existing' | 'new' | 'lost';
+  /** The first month the customer billed anything, in any business line. */
   firstMonth: string;
 }
 
@@ -65,10 +92,13 @@ export interface RevenueMix {
   topNew: MixCustomer[];
   topGrowth: MixCustomer[];
   topDecline: MixCustomer[];
+  /** Every customer row (one per customer and business line). */
+  customers: MixCustomer[];
   unavailable: string | null;
 }
 
 const shiftYear = (month: string, years: number) => `${Number(month.slice(0, 4)) + years}${month.slice(4)}`;
+const ZERO = new Decimal(0);
 
 export async function loadRevenueMix(
   db: Database,
@@ -86,6 +116,7 @@ export async function loadRevenueMix(
     topNew: [],
     topGrowth: [],
     topDecline: [],
+    customers: [],
     unavailable: null,
   };
   if (!months.length) return { ...empty, unavailable: 'No months in the period.' };
@@ -118,7 +149,7 @@ export async function loadRevenueMix(
     };
   }
 
-  // Jobs count as their parent.
+  // Jobs count as their parent; records sharing an account number are one customer.
   const byId = new Map(customers.map((customer) => [customer.id, customer]));
   const topOf = (id: string): string => {
     let current = id;
@@ -129,7 +160,13 @@ export async function loadRevenueMix(
     }
     return current;
   };
-  const nameOf = (id: string, fallback: string | null) => byId.get(id)?.name ?? fallback ?? id;
+  const recordName = (id: string, fallback: string | null) => byId.get(id)?.name ?? fallback ?? id;
+  const customerOf = (customerId: string, customerName: string | null): { key: string; record: string } => {
+    const record = customerId.startsWith('name:') ? customerId : topOf(customerId);
+    const name = recordName(record, customerName);
+    const number = accountNumberOf(name);
+    return { key: number ? `acct:${number}` : record, record: name };
+  };
 
   const divisionName = new Map(session.bundle.divisions.map((d) => [d.divisionCode, d.divisionName]));
   const lineOf = (row: (typeof rows)[number]): string =>
@@ -140,13 +177,14 @@ export async function loadRevenueMix(
   const classesOf = new Map<string, Set<string>>();
   const allByCustomerMonth = new Map<string, Decimal>(); // ALL report, for the unclassed remainder
   const classedByCustomerMonth = new Map<string, Decimal>();
-  const names = new Map<string, string>();
+  // Each customer's QuickBooks records, with the latest month each billed — the latest names it.
+  const records = new Map<string, Map<string, string>>();
   let historyFrom: string | null = null;
 
   const add = (line: string, customer: string, month: string, value: Decimal) => {
     const lineMap = revenue.get(line) ?? new Map<string, Map<string, Decimal>>();
     const customerMap = lineMap.get(customer) ?? new Map<string, Decimal>();
-    customerMap.set(month, (customerMap.get(month) ?? new Decimal(0)).plus(value));
+    customerMap.set(month, (customerMap.get(month) ?? ZERO).plus(value));
     lineMap.set(customer, customerMap);
     revenue.set(line, lineMap);
   };
@@ -154,15 +192,17 @@ export async function loadRevenueMix(
   for (const row of rows) {
     const month = String(row.month).slice(0, 10);
     if (!historyFrom || month < historyFrom) historyFrom = month;
-    const customer = row.customerId.startsWith('name:') ? row.customerId : topOf(row.customerId);
-    names.set(customer, nameOf(customer, row.customerName));
+    const { key: customer, record } = customerOf(row.customerId, row.customerName);
+    const seen = records.get(customer) ?? new Map<string, string>();
+    if (!seen.has(record) || seen.get(record)! < month) seen.set(record, month);
+    records.set(customer, seen);
     const value = new Decimal(row.income);
     const key = `${customer}|${month}`;
     if (row.classKey === 'ALL') {
-      allByCustomerMonth.set(key, (allByCustomerMonth.get(key) ?? new Decimal(0)).plus(value));
+      allByCustomerMonth.set(key, (allByCustomerMonth.get(key) ?? ZERO).plus(value));
       continue;
     }
-    classedByCustomerMonth.set(key, (classedByCustomerMonth.get(key) ?? new Decimal(0)).plus(value));
+    classedByCustomerMonth.set(key, (classedByCustomerMonth.get(key) ?? ZERO).plus(value));
     const line = lineOf(row);
     add(line, customer, month, value);
     const set = classesOf.get(line) ?? new Set<string>();
@@ -177,10 +217,15 @@ export async function loadRevenueMix(
     add('NO_CLASS', customer, month, rest);
   }
 
+  const nameOf = (customer: string) => {
+    const list = [...(records.get(customer) ?? new Map<string, string>()).entries()].sort((a, b) => (a[1] < b[1] ? 1 : -1));
+    return { name: list[0]?.[0] ?? customer, alsoIncludes: list.slice(1).map(([name]) => name) };
+  };
+
   const inPeriod = new Set(months);
   const priorYearMonths = new Set(months.map((month) => shiftYear(month, -1)));
   const sumWhere = (series: Map<string, Decimal> | undefined, test: (month: string) => boolean) => {
-    let total = new Decimal(0);
+    let total = ZERO;
     for (const [month, value] of series ?? []) if (test(month)) total = total.plus(value);
     return total;
   };
@@ -191,10 +236,18 @@ export async function loadRevenueMix(
   for (const lineMap of revenue.values()) {
     for (const [customer, series] of lineMap) {
       const merged = customersOverall.get(customer) ?? new Map<string, Decimal>();
-      for (const [month, value] of series) merged.set(month, (merged.get(month) ?? new Decimal(0)).plus(value));
+      for (const [month, value] of series) merged.set(month, (merged.get(month) ?? ZERO).plus(value));
       customersOverall.set(customer, merged);
     }
   }
+  // New logo is decided once, across every business line.
+  const existingCustomer = new Set([...customersOverall].filter(([, series]) => earnedBefore(series)).map(([c]) => c));
+  const firstBilled = new Map(
+    [...customersOverall].map(([customer, series]) => [
+      customer,
+      [...series.entries()].filter(([, v]) => v.gt(0)).map(([m]) => m).sort()[0] ?? first,
+    ]),
+  );
 
   const customerRows: MixCustomer[] = [];
   const summarise = (key: string, label: string, lineMap: Map<string, Map<string, Decimal>>, record: boolean): MixLine => {
@@ -202,32 +255,50 @@ export async function loadRevenueMix(
     line.classes = [...(classesOf.get(key) ?? [])].sort();
     for (const [customer, series] of lineMap) {
       const value = sumWhere(series, (month) => inPeriod.has(month)).toNumber();
-      if (Math.abs(value) < 0.5) continue;
       const priorYear = sumWhere(series, (month) => priorYearMonths.has(month)).toNumber();
-      const existing = earnedBefore(series);
-      line.total += value;
-      if (existing) {
+      const has = Math.abs(value) >= 0.5;
+      const hadLastYear = Math.abs(priorYear) >= 0.5;
+      if (!has && !hadLastYear) continue;
+      line.priorYearTotal += priorYear;
+      const existing = existingCustomer.has(customer);
+      let kind: MixCustomer['kind'];
+      if (!has) {
+        // Billed in the same months last year, nothing in the period.
+        line.lostRevenue += priorYear;
+        line.lostCustomers += 1;
+        line.existingPriorYear += priorYear;
+        kind = 'lost';
+      } else if (!existing) {
+        line.total += value;
+        line.netNew += value;
+        line.newCustomers += 1;
+        kind = 'new';
+      } else {
+        line.total += value;
         line.existing += value;
         line.existingCustomers += 1;
         line.existingPriorYear += priorYear;
-      } else {
-        line.netNew += value;
-        line.newCustomers += 1;
+        line.existingBase += Math.min(value, priorYear);
+        const growth = Math.max(value - priorYear, 0);
+        line.existingGrowth += growth;
+        if (growth > 0 && !earnedBefore(series)) line.crossSell += growth;
+        line.existingDecline += Math.max(priorYear - value, 0);
+        kind = 'existing';
       }
       if (record) {
-        const firstMonth = [...series.entries()].filter(([, v]) => v.gt(0)).map(([m]) => m).sort()[0] ?? first;
+        const { name, alsoIncludes } = nameOf(customer);
         customerRows.push({
           customerId: customer,
-          name: names.get(customer) ?? customer,
+          name,
+          alsoIncludes,
           line: label,
-          revenue: value,
+          revenue: has ? value : 0,
           priorYear,
-          kind: existing ? 'existing' : 'new',
-          firstMonth: firstMonth.slice(0, 7),
+          kind,
+          firstMonth: (firstBilled.get(customer) ?? first).slice(0, 7),
         });
       }
     }
-    line.existingGrowth = line.existing - line.existingPriorYear;
     return line;
   };
 
@@ -243,7 +314,7 @@ export async function loadRevenueMix(
     .filter((key) => revenue.has(key))
     .filter((key) => !wantDivision || key === wantDivision)
     .map((key) => summarise(key, labelFor(key), revenue.get(key)!, true))
-    .filter((line) => Math.abs(line.total) >= 0.5);
+    .filter((line) => Math.abs(line.total) >= 0.5 || Math.abs(line.priorYearTotal) >= 0.5);
 
   const total = wantDivision
     ? { ...(lines[0] ?? blank(wantDivision, labelFor(wantDivision))) }
@@ -254,10 +325,10 @@ export async function loadRevenueMix(
   const byMonth = months.map((month) => {
     let existing = 0;
     let netNew = 0;
-    for (const series of scopeMap.values()) {
+    for (const [customer, series] of scopeMap) {
       const value = series.get(month)?.toNumber() ?? 0;
       if (Math.abs(value) < 0.005) continue;
-      if (earnedBefore(series)) existing += value;
+      if (existingCustomer.has(customer)) existing += value;
       else netNew += value;
     }
     return { month, existing, netNew };
@@ -280,9 +351,10 @@ export async function loadRevenueMix(
       .sort((a, b) => b.revenue - b.priorYear - (a.revenue - a.priorYear))
       .slice(0, 15),
     topDecline: customerRows
-      .filter((row) => row.kind === 'existing' && row.revenue - row.priorYear < 0)
+      .filter((row) => row.kind !== 'new' && row.revenue - row.priorYear < 0)
       .sort((a, b) => a.revenue - a.priorYear - (b.revenue - b.priorYear))
-      .slice(0, 10),
+      .slice(0, 15),
+    customers: customerRows,
     unavailable: null,
   };
 }
@@ -295,9 +367,15 @@ function blank(key: string, label: string): MixLine {
     total: 0,
     existing: 0,
     netNew: 0,
+    existingBase: 0,
+    existingGrowth: 0,
+    crossSell: 0,
+    existingDecline: 0,
+    lostRevenue: 0,
+    priorYearTotal: 0,
+    existingPriorYear: 0,
     existingCustomers: 0,
     newCustomers: 0,
-    existingPriorYear: 0,
-    existingGrowth: 0,
+    lostCustomers: 0,
   };
 }
