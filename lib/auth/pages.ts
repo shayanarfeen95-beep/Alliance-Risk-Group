@@ -29,6 +29,7 @@ export type PageId =
   | 'hubspot'
   | 'marketing'
   | 'views'
+  | 'dashboards'
   | 'kpi_dictionary';
 
 export interface PageSpec {
@@ -49,6 +50,7 @@ export const PAGES: PageSpec[] = [
   { id: 'sales', label: 'Sales', path: '/sales', financial: false, description: 'Bookings, pipeline, salespeople (HubSpot).' },
   { id: 'hubspot', label: 'HubSpot Leadership', path: '/hubspot', financial: false, description: 'Leadership deal review (HubSpot).' },
   { id: 'marketing', label: 'Marketing', path: '/marketing', financial: false, description: 'Leads, meetings and conversion (HubSpot).' },
+  { id: 'dashboards', label: 'Dashboards', path: '/dashboards', financial: false, description: 'Custom dashboards built by people or the assistant. QuickBooks widgets follow the person’s QuickBooks access.' },
   { id: 'views', label: 'Views', path: '/views', financial: false, description: 'Saved custom views.' },
   { id: 'kpi_dictionary', label: 'KPI dictionary', path: '/kpi-dictionary', financial: false, description: 'How each measure is defined.' },
 ];
@@ -72,10 +74,10 @@ export const ROLE_DESCRIPTIONS: Record<AccessRole, string> = {
   EXECUTIVE: 'Every dashboard, read only.',
   DIVISION_MANAGER: 'Every dashboard, for the divisions given.',
   VIEWER: 'Every dashboard, read only, for the divisions given.',
-  SALES: 'Sales, HubSpot Leadership, Marketing and Views. No QuickBooks figures anywhere.',
+  SALES: 'Sales, HubSpot Leadership, Marketing, Dashboards and Views. No QuickBooks figures anywhere.',
 };
 
-const SALES_PAGES: PageId[] = ['sales', 'hubspot', 'marketing', 'views', 'kpi_dictionary'];
+const SALES_PAGES: PageId[] = ['sales', 'hubspot', 'marketing', 'dashboards', 'views', 'kpi_dictionary'];
 
 /** The role's default: which pages, and whether QuickBooks figures are shown. */
 export function roleDefaults(role: AccessRole): { pages: PageId[]; financials: boolean } {

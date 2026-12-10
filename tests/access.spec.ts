@@ -47,7 +47,7 @@ describe('what each role opens', () => {
   it('gives Sales the sales dashboards and no QuickBooks data', () => {
     const access = effectiveAccess('SALES', null, null);
     expect(access.financials).toBe(false);
-    expect(access.pages).toEqual(['sales', 'hubspot', 'marketing', 'views', 'kpi_dictionary']);
+    expect(access.pages).toEqual(['sales', 'hubspot', 'marketing', 'dashboards', 'views', 'kpi_dictionary']);
     expect(homePath(access.pages)).toBe('/sales');
   });
 

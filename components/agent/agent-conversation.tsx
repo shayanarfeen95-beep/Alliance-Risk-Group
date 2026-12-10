@@ -67,6 +67,7 @@ export interface AgentMessage {
   /** A resolved view the server built from a validated spec. */
   view?: ChartCardProps;
   verifyHref?: string;
+  verifyLabel?: string;
   isRefusal?: boolean;
   /** True while the answer is still arriving. */
   streaming?: boolean;
@@ -737,7 +738,7 @@ function MessageBubble({
           className="inline-block text-[10.5px] underline-offset-2 hover:underline"
           style={{ color: 'var(--series-1)' }}
         >
-          Open the view this came from →
+          {message.verifyLabel ?? 'Open the view this came from'} →
         </a>
       ) : null}
     </div>

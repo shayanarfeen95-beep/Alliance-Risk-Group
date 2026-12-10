@@ -1041,6 +1041,27 @@ export const savedView = pgTable(
 );
 
 /**
+ * Dashboards people build, and the assistant builds on request: a spec of
+ * filters and widgets (lib/dashboards/custom/spec.ts), re-resolved on every
+ * open through the same definitions as the built-in pages.
+ */
+export const customDashboard = pgTable(
+  'custom_dashboard',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    name: text('name').notNull(),
+    description: text('description'),
+    spec: jsonb('spec').notNull(),
+    createdByUserId: uuid('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    createdByAgent: boolean('created_by_agent').notNull().default(false),
+    isShared: boolean('is_shared').notNull().default(true),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index('custom_dashboard_updated_idx').on(t.updatedAt)],
+);
+
+/**
  * Deal stages, as this portal actually defines them.
  *
  * Stage ids are opaque and portal-specific: ARG's "Proposal" stage has the id

@@ -82,6 +82,8 @@ export interface AgentTurnResult {
   activity: Array<{ tool: string; summary: string }>;
   view?: ChartCardProps;
   verifyHref?: string;
+  /** What the link under the answer says, when a tool supplied it. */
+  verifyLabel?: string;
   isRefusal?: boolean;
   pendingAction?: { id: string; label: string; detail: string };
 }
@@ -123,6 +125,7 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
   const emit = input.onEvent ?? (() => {});
   let view: ChartCardProps | undefined;
   let pendingAction: AgentTurnResult['pendingAction'];
+  let link: { href: string; label: string } | undefined;
 
   /**
    * Text the model produced across the whole turn, including what it said before
@@ -248,6 +251,7 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
         activity,
         view,
         pendingAction,
+        ...(link ? { verifyHref: link.href, verifyLabel: link.label } : {}),
       };
     }
 
@@ -283,6 +287,7 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
           activity.push({ tool: tool.name, summary: outcome.activity });
           emit({ type: 'activity', tool: tool.name, summary: outcome.activity });
         }
+        if (outcome.link) link = outcome.link;
         if (outcome.view) {
           view = outcome.view;
           emit({ type: 'view', view: outcome.view });
@@ -326,6 +331,7 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
     activity,
     view,
     pendingAction,
+    ...(link ? { verifyHref: link.href, verifyLabel: link.label } : {}),
   };
 }
 

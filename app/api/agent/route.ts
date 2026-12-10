@@ -152,6 +152,7 @@ export async function POST(request: Request) {
             activity: result.activity,
             view: result.view,
             verifyHref: result.verifyHref,
+            verifyLabel: result.verifyLabel,
             isRefusal: result.isRefusal,
             pendingAction: result.pendingAction,
           },

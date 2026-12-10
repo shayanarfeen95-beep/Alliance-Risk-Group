@@ -14,6 +14,7 @@ import {
   Wallet,
   Filter,
   LayoutGrid,
+  PanelsTopLeft,
   Receipt,
   PieChart,
   Menu,
@@ -42,6 +43,7 @@ const NAV_GROUPS: Array<{ label: string; items: Array<{ href: string; label: str
       { href: '/accounts', label: 'Account billing', icon: Receipt },
       { href: '/revenue-mix', label: 'Revenue mix', icon: PieChart },
       { href: '/marketing', label: 'Marketing', icon: Megaphone },
+      { href: '/dashboards', label: 'Dashboards', icon: PanelsTopLeft },
       { href: '/views', label: 'Views', icon: LayoutGrid },
     ],
   },
@@ -67,6 +69,7 @@ const PAGE_OF_HREF: Record<string, string> = {
   '/revenue-mix': 'revenue_mix',
   '/marketing': 'marketing',
   '/views': 'views',
+  '/dashboards': 'dashboards',
   '/forecast': 'forecast',
   '/kpi-dictionary': 'kpi_dictionary',
 };

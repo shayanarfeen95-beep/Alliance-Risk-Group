@@ -31,6 +31,7 @@ import { executeViewSpec, viewSpecJsonSchema, ViewSpecError } from './viewspec';
 import { loadRevenueMix, sumLines } from '@/lib/billing/revenue-mix';
 import { divisionGroups, groupLabel } from '@/lib/division-groups';
 import { SHAREPOINT_TOOLS, confirmSharePointPlan } from './sharepoint-tools';
+import { DASHBOARD_TOOLS } from './dashboard-tools';
 import { executeSavedView, pipelineViewJsonSchema } from '@/lib/views/spec';
 import { listViews, saveView } from '@/lib/views/store';
 import type { ChartCardProps } from '@/components/charts/chart-card';
@@ -83,6 +84,8 @@ export interface ToolOutcome {
   pendingAction?: { id: string; label: string; detail: string };
   /** One line describing what happened, shown as agent activity. */
   activity?: string;
+  /** A page to open — e.g. the dashboard a tool just built — shown as a button under the answer. */
+  link?: { href: string; label: string };
   citations?: Array<{ label: string; value: string; source: string; periodMonth?: string; divisionCode?: string }>;
 }
 
@@ -2116,6 +2119,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   getAccountBilling,
   getRevenueMix,
   ...SHAREPOINT_TOOLS,
+  ...DASHBOARD_TOOLS,
   saveViewTool,
   listSavedViews,
   listSources,
