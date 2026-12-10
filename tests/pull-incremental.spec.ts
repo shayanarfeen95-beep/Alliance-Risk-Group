@@ -112,6 +112,34 @@ describe('which QuickBooks months a pull fetches', () => {
     expect(stale.notes.join(' ')).toMatch(/further back than QuickBooks keeps its change log/);
   });
 
+  it('fetches a held P&L month imported with an older P&L logic, so it is restated', async () => {
+    await firstPull();
+    const { PL_LOGIC_VERSION } = await import('@/lib/etl/conform');
+    await harness.db
+      .insert(t.dimDivision)
+      .values({ divisionCode: 'SHRC', divisionName: 'SHRC', lineOfBusiness: 'Background screening', sortOrder: 1 })
+      .onConflictDoNothing();
+    const [division] = await harness.db.select().from(t.dimDivision).limit(1);
+    for (const [month, version] of [['2026-03-01', 'older'], ['2026-04-01', PL_LOGIC_VERSION]] as const) {
+      await harness.db
+        .insert(t.dimPeriod)
+        .values({ periodMonth: month, fiscalYear: 2026, monthOfYear: Number(month.slice(5, 7)), daysInMonth: 30, plLogicVersion: version })
+        .onConflictDoUpdate({ target: t.dimPeriod.periodMonth, set: { plLogicVersion: version } });
+      await harness.db
+        .insert(t.factPlActual)
+        .values({ periodMonth: month, divisionCode: division!.divisionCode, revenue: '1', sourceSystem: 'QBO' })
+        .onConflictDoNothing();
+    }
+    const plan = await planReportMonths(harness.db, quiet, 'QBO', 'profit_and_loss', WINDOW, TODAY);
+    expect(plan.months).toEqual(['2026-03-01', '2026-07-01', '2026-08-01', '2026-09-01']);
+    expect(plan.notes.join(' ')).toMatch(/older P&L logic/);
+    // Only the P&L carries a logic version.
+    await firstPull('balance_sheet');
+    const bs = await planReportMonths(harness.db, quiet, 'QBO', 'balance_sheet', WINDOW, TODAY);
+    expect(bs.months).toEqual(['2026-07-01', '2026-08-01', '2026-09-01']);
+    await harness.db.delete(t.factPlActual);
+  });
+
   it('re-checks every month when the class mapping changes', async () => {
     await firstPull();
     await harness.db.insert(t.dimClassMap).values({ classKey: 'new-class', className: 'New', decision: 'EXCLUDED' });

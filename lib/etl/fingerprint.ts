@@ -172,6 +172,27 @@ function ranges(months: string[]): string {
   return `${monthLabel(months[0]!)} … ${monthLabel(months[months.length - 1]!)} (${months.length} months)`;
 }
 
+/**
+ * Loaded P&L months imported with an older P&L logic (dim_period.pl_logic_version).
+ * Always fetched, whatever the change log says: QuickBooks has not changed them,
+ * the way they become figures has — and a month the change log calls unchanged
+ * would otherwise keep its old figures until somebody re-imported everything.
+ */
+async function outdatedPlMonths(db: Database, source: string, entity: string, months: string[]): Promise<string[]> {
+  if (source !== 'QBO' || entity !== 'profit_and_loss' || !months.length) return [];
+  const { PL_LOGIC_VERSION } = await import('./conform');
+  const [rows, loadedRows] = await Promise.all([
+    db.select({ month: t.dimPeriod.periodMonth, version: t.dimPeriod.plLogicVersion }).from(t.dimPeriod),
+    db.selectDistinct({ month: t.factPlActual.periodMonth }).from(t.factPlActual),
+  ]);
+  const loadedMonths = new Set(loadedRows.map((row) => String(row.month)));
+  const wanted = new Set(months);
+  return rows
+    .filter((row) => wanted.has(String(row.month)) && loadedMonths.has(String(row.month)) && row.version !== PL_LOGIC_VERSION)
+    .map((row) => String(row.month))
+    .sort();
+}
+
 export interface MonthPlan {
   /** The months to fetch. Empty means there is nothing that could have changed. */
   months: string[];
@@ -216,10 +237,17 @@ export async function planReportMonths(
 
   const missing = windowMonths.filter((month) => !prints.has(month));
   const recent = windowMonths.filter((month) => month >= recentFrom);
-  const held = windowMonths.filter((month) => prints.has(month) && month < recentFrom);
+  const outdated = await outdatedPlMonths(db, source, entity, windowMonths);
+  const held = windowMonths.filter((month) => prints.has(month) && month < recentFrom && !outdated.includes(month));
 
-  const fetch = new Set([...missing, ...recent]);
+  const fetch = new Set([...missing, ...recent, ...outdated]);
   const notes: string[] = [];
+  if (outdated.length) {
+    notes.push(
+      `${outdated.length} month${outdated.length === 1 ? ' was' : 's were'} imported with an older P&L logic and ` +
+        `${outdated.length === 1 ? 'is' : 'are'} fetched again to be restated (${ranges(outdated)}).`,
+    );
+  }
   let changed: string[] = [];
 
   if (held.length) {
