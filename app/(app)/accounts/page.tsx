@@ -1,3 +1,4 @@
+import { requirePage } from '@/lib/auth/access';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { BellRing, CircleAlert } from 'lucide-react';
@@ -35,6 +36,7 @@ function first(value: string | string[] | undefined): string | undefined {
 }
 
 export default async function AccountsPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
+  await requirePage('accounts');
   const params = await searchParams;
   const context = await loadDashboardContext(params);
   const { session, range } = context;

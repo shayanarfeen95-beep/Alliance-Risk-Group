@@ -3,7 +3,7 @@ import Decimal from 'decimal.js';
 import { and, eq, sql } from 'drizzle-orm';
 import type { Database } from '@/lib/db/client';
 import * as t from '@/lib/db/schema';
-import { rollUpGl, type ReportingLine } from './rollup';
+import { isDepreciationAccount, rollUpGl, type ReportingLine } from './rollup';
 import { lastDayOfMonth, type RawBatch } from '@/lib/connectors/types';
 import {
   CONTACT_MQL_ENTERED,
@@ -307,6 +307,19 @@ export async function conformCustomerIncome(
 }
 
 /** Whether a monthly report entity already holds figures for the month. */
+/**
+ * A closed month whose P&L was imported with an older P&L logic, and that the
+ * sync closed (QuickBooks' closing date) rather than a person.
+ */
+export async function plNeedsRestatement(db: Database, month: string): Promise<boolean> {
+  const [period] = await db
+    .select({ closedBy: t.dimPeriod.closedBy, version: t.dimPeriod.plLogicVersion })
+    .from(t.dimPeriod)
+    .where(eq(t.dimPeriod.periodMonth, month))
+    .limit(1);
+  return Boolean(period && period.closedBy === null && period.version !== PL_LOGIC_VERSION);
+}
+
 export async function monthAlreadyLoaded(db: Database, entity: string, month: string): Promise<boolean> {
   const table =
     entity === 'profit_and_loss'
@@ -555,20 +568,67 @@ function withPayrollMemo(line: ReportingLine, name: string, ancestors: string[])
   return line;
 }
 
-/** QuickBooks' P&L sections, translated to the five reporting lines. */
-function reportingLineForSection(group: string | undefined): ReportingLine | null {
+/**
+ * QuickBooks' P&L sections, translated to the reporting lines.
+ *
+ * Other Income and Other Expenses are their own lines. They used to be folded
+ * into revenue and operating expenses, which Westport's review of 2020–2025
+ * against QuickBooks caught (December 2026): revenue read slightly high and
+ * gross profit wrong in 2020–2022 while net profit was right, and from 2023
+ * operating expenses carried depreciation and amortization that QuickBooks
+ * prints below net operating income.
+ */
+export function reportingLineForSection(group: string | undefined): ReportingLine | null {
   switch ((group ?? '').toLowerCase()) {
     case 'income':
-    case 'otherincome':
       return 'revenue';
+    case 'otherincome':
+      return 'other_income';
     case 'cogs':
       return 'cogs';
     case 'expenses':
-    case 'otherexpenses':
       return 'opex';
+    case 'otherexpenses':
+      return 'other_expense';
     default:
       return null;
   }
+}
+
+/** Bumped whenever the P&L import changes how QuickBooks becomes figures. */
+export const PL_LOGIC_VERSION = '2026-12-10.qbo-structure';
+
+/**
+ * QuickBooks' own printed totals on a P&L, by the section group of the row that
+ * carries them. Kept from the Total column so the dashboard is reconciled to
+ * what QuickBooks prints — Net Income included — not to a sum of the same rows
+ * the dashboard added up itself, which can only ever agree with itself.
+ */
+const QBO_SUMMARY_LINES: Record<string, string> = {
+  income: 'qbo_total_income',
+  cogs: 'qbo_total_cogs',
+  grossprofit: 'qbo_gross_profit',
+  expenses: 'qbo_total_expenses',
+  netoperatingincome: 'qbo_net_operating_income',
+  otherincome: 'qbo_total_other_income',
+  otherexpenses: 'qbo_total_other_expenses',
+  netotherincome: 'qbo_net_other_income',
+  netincome: 'qbo_net_income',
+};
+
+export function qboSummaryTotals(rows: QboRow[] | undefined, totalIndex: number | null): Record<string, Decimal> {
+  const out: Record<string, Decimal> = {};
+  if (totalIndex === null) return out;
+  const visit = (list: QboRow[] | undefined) => {
+    for (const row of list ?? []) {
+      const line = QBO_SUMMARY_LINES[(row.group ?? '').toLowerCase()];
+      const cells = row.Summary?.ColData;
+      if (line && cells && cells[totalIndex] && !(line in out)) out[line] = amount(cells[totalIndex]);
+      if (row.Rows?.Row?.length) visit(row.Rows.Row);
+    }
+  };
+  visit(rows);
+  return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -690,7 +750,7 @@ async function conformProfitAndLoss(
     balanceIndex.set(k, entry);
     balances.push(entry);
   };
-  const seenAccounts = new Map<string, { name: string; line: ReportingLine }>();
+  const seenAccounts = new Map<string, { name: string; line: ReportingLine; isDepreciation: boolean }>();
   const unmappedAccounts: string[] = [];
   const companyRows: GlRowForTotal[] = [];
   const unassignedRows = new Map<string, GlRowForTotal[]>();
@@ -701,10 +761,21 @@ async function conformProfitAndLoss(
 
     const accountId = cells[0]?.id?.trim() || label;
     const known = existing.get(accountId);
-    // A known account with no line is classified from its section rather than
-    // skipped. Skipping it was silent — the one path in this function that let
-    // money leave without an error — and the section is QuickBooks' own answer.
-    const baseLine = known?.reportingLine ?? reportingLineForSection(group);
+    // The section QuickBooks prints the account in decides its line: it is
+    // QuickBooks' own classification, and it is what QuickBooks' totals add up.
+    // A stored line is only the fallback for a row outside every section. (A
+    // stored line used to win, which is how Other Income became revenue: the
+    // chart-of-accounts sync files Other Income accounts as income.)
+    const sectionLine = reportingLineForSection(group);
+    let baseLine = sectionLine ?? known?.reportingLine ?? null;
+    // A payroll memo chosen for an account stands within its own section:
+    // direct payroll is COGS, administrative payroll is OpEx.
+    if (
+      (sectionLine === 'cogs' && known?.reportingLine === 'payroll_direct') ||
+      (sectionLine === 'opex' && known?.reportingLine === 'payroll_expense')
+    ) {
+      baseLine = known.reportingLine;
+    }
 
     if (!baseLine) {
       // A row that cannot be classified at all is not silently dropped: it is
@@ -718,7 +789,8 @@ async function conformProfitAndLoss(
     }
 
     const line = withPayrollMemo(baseLine, known?.accountName ?? label, ancestors);
-    seenAccounts.set(accountId, { name: label, line });
+    const isDepreciation = isDepreciationAccount(known?.accountName ?? label, ancestors);
+    seenAccounts.set(accountId, { name: label, line, isDepreciation });
 
     for (const column of columns) {
       const value = amount(cells[column.index]);
@@ -727,13 +799,13 @@ async function conformProfitAndLoss(
     }
 
     if (totalIndex !== null) {
-      companyRows.push({ accountId, reportingLine: line, amount: amount(cells[totalIndex]) });
+      companyRows.push({ accountId, reportingLine: line, amount: amount(cells[totalIndex]), isDepreciation });
     }
     for (const column of excludedColumns) {
       const value = amount(cells[column.index]);
       if (value.isZero()) continue;
       const rows = unassignedRows.get(column.title) ?? [];
-      rows.push({ accountId, reportingLine: line, amount: value });
+      rows.push({ accountId, reportingLine: line, amount: value, isDepreciation });
       unassignedRows.set(column.title, rows);
     }
   }
@@ -751,10 +823,9 @@ async function conformProfitAndLoss(
   for (const [accountId, account] of seenAccounts) {
     const known = existing.get(accountId);
     if (known) {
-      // The one change made to an existing mapping: a plain COGS or OpEx account
-      // that sits under a payroll parent is marked as the payroll memo line, so
-      // drill-down agrees with the memo rows. Totals are unaffected either way.
-      if (known.reportingLine !== account.line && (known.reportingLine === 'cogs' || known.reportingLine === 'opex' || known.reportingLine === null)) {
+      // The stored line follows where QuickBooks prints the account, so the
+      // drill-down and the assistant read the same line the totals use.
+      if (known.reportingLine !== account.line) {
         await db
           .update(t.dimAccount)
           .set({ reportingLine: account.line })
@@ -768,7 +839,11 @@ async function conformProfitAndLoss(
         accountId,
         accountName: account.name,
         accountType:
-          account.line === 'revenue' ? 'INCOME' : account.line === 'cogs' || account.line === 'payroll_direct' ? 'COGS' : 'EXPENSE',
+          account.line === 'revenue' || account.line === 'other_income'
+            ? 'INCOME'
+            : account.line === 'cogs' || account.line === 'payroll_direct'
+              ? 'COGS'
+              : 'EXPENSE',
         reportingLine: account.line,
       })
       .onConflictDoNothing();
@@ -807,6 +882,7 @@ async function conformProfitAndLoss(
           accountId: row.accountId,
           reportingLine: seenAccounts.get(row.accountId)!.line,
           amount: row.amount,
+          isDepreciation: seenAccounts.get(row.accountId)!.isDepreciation,
         })),
     );
 
@@ -818,6 +894,9 @@ async function conformProfitAndLoss(
       cogs: n(lines.cogs),
       payrollExpense: n(lines.payrollExpense),
       opex: n(lines.opex),
+      otherIncome: n(lines.otherIncome),
+      otherExpense: n(lines.otherExpense),
+      depreciationAmortization: n(lines.depreciationAmortization),
       sourceSystem: 'QBO' as const,
       loadRunId,
       loadedAt: new Date(),
@@ -847,6 +926,10 @@ async function conformProfitAndLoss(
       cogs: company.cogs,
       payroll_expense: company.payrollExpense,
       opex: company.opex,
+      other_income: company.otherIncome,
+      other_expense: company.otherExpense,
+      depreciation_amortization: company.depreciationAmortization,
+      ...qboSummaryTotals(report.Rows?.Row, totalIndex),
     });
   }
 
@@ -870,6 +953,9 @@ async function conformProfitAndLoss(
     opex: 'opex',
     payrollDirect: 'payroll_direct',
     payrollExpense: 'payroll_expense',
+    otherIncome: 'other_income',
+    otherExpense: 'other_expense',
+    depreciationAmortization: 'depreciation_amortization',
   } as const;
   // Account-level detail behind those lines, so a drill-down, the marketing
   // spend accounts and payroll at ARG Total add up to the same figure.
@@ -903,7 +989,7 @@ async function conformProfitAndLoss(
   return written;
 }
 
-type GlRowForTotal = { accountId: string; reportingLine: ReportingLine; amount: Decimal };
+type GlRowForTotal = { accountId: string; reportingLine: ReportingLine; amount: Decimal; isDepreciation?: boolean };
 
 // ---------------------------------------------------------------------------
 // QuickBooks — Balance Sheet
@@ -1430,15 +1516,24 @@ async function conformAccounts(db: Database, payload: QboQueryResponse): Promise
     // an expense, so the reporting line has to come from the type rather than
     // the classification — otherwise every COGS account lands in OpEx and gross
     // margin is wrong on every division, in every month.
-    const isCogs = (account.AccountType ?? '').toLowerCase().includes('cost of goods');
+    const qboType = (account.AccountType ?? '').toLowerCase();
+    const isCogs = qboType.includes('cost of goods');
+    // QuickBooks prints Other Income and Other Expense accounts below net
+    // operating income, so they are their own lines, not revenue and OpEx.
+    const isOtherIncome = qboType === 'other income';
+    const isOtherExpense = qboType === 'other expense';
 
     const reportingLine =
       accountType === 'INCOME'
-        ? 'revenue'
+        ? isOtherIncome
+          ? 'other_income'
+          : 'revenue'
         : isCogs
           ? 'cogs'
           : accountType === 'EXPENSE'
-            ? 'opex'
+            ? isOtherExpense
+              ? 'other_expense'
+              : 'opex'
             : null;
 
     const balanceSheetLine = balanceSheetLineFor(account.AccountType);
@@ -1460,6 +1555,14 @@ async function conformAccounts(db: Database, payload: QboQueryResponse): Promise
       if ((known.accountNumber ?? null) !== accountNumber) changes.accountNumber = accountNumber;
       if (known.isActive !== isActive) changes.isActive = isActive;
       if (!known.reportingLine && reportingLine) changes.reportingLine = reportingLine;
+      // The one correction made to a line already set: an Other Income or Other
+      // Expense account filed as revenue or OpEx by the sync before those lines
+      // existed. The P&L import corrects the same from the section it is printed in.
+      else if (
+        (reportingLine === 'other_income' && known.reportingLine === 'revenue') ||
+        (reportingLine === 'other_expense' && known.reportingLine === 'opex')
+      )
+        changes.reportingLine = reportingLine;
       if (!known.balanceSheetLine && balanceSheetLine) changes.balanceSheetLine = balanceSheetLine;
       if (Object.keys(changes).length) {
         await db.update(t.dimAccount).set(changes).where(eq(t.dimAccount.accountId, accountId));
@@ -3361,19 +3464,31 @@ async function conformInTransaction(
     // One record per month for the report entities; the month is the record key.
     const months = batch.records.map((record) => record.key).filter((key) => /^\d{4}-\d{2}-\d{2}$/.test(key));
     const closed = months.length ? await ensurePeriods(db, months) : new Set<string>();
+    const restated: string[] = [];
 
     for (const record of batch.records) {
       // A closed month is not rewritten — but one that was never loaded is
       // loaded once. QuickBooks' closing date (book_close) marks every month
       // up to it closed, including history nobody had pulled yet; treating
       // those as frozen left 2023 empty when history back to 2020 was loaded.
+      let restating = false;
       if (closed.has(record.key) && (await monthAlreadyLoaded(db, batch.entity, record.key))) {
-        notes.push(`${record.key.slice(0, 7)} is closed and was left untouched.`);
-        continue;
+        // A restatement: a closed month imported with an older P&L logic is
+        // re-imported once from QuickBooks, so a correction to how QuickBooks
+        // becomes figures reaches the closed years too. Only months closed by
+        // the sync (QuickBooks' own closing date); a month a person closed is
+        // left as they closed it, and said so.
+        if (batch.entity === 'profit_and_loss' && (await plNeedsRestatement(db, record.key))) {
+          restating = true;
+        } else {
+          notes.push(`${record.key.slice(0, 7)} is closed and was left untouched.`);
+          continue;
+        }
       }
 
       switch (batch.entity) {
         case 'profit_and_loss':
+          if (restating) await db.execute(sql`select set_config('arg.allow_restatement', 'on', true)`);
           rowsWritten += await conformProfitAndLoss(
             db,
             loadRunId,
@@ -3381,6 +3496,17 @@ async function conformInTransaction(
             record.payload as QboReport,
             lookup,
           );
+          await db
+            .update(t.dimPeriod)
+            .set({
+              plLogicVersion: PL_LOGIC_VERSION,
+              ...(restating ? { restatementVersion: sql`${t.dimPeriod.restatementVersion} + 1` } : {}),
+            })
+            .where(eq(t.dimPeriod.periodMonth, record.key));
+          if (restating) {
+            await db.execute(sql`select set_config('arg.allow_restatement', 'off', true)`);
+            restated.push(record.key);
+          }
           break;
         case 'balance_sheet':
           rowsWritten += await conformBalanceSheet(
@@ -3428,6 +3554,15 @@ async function conformInTransaction(
           notes.push(`${batch.entity.replace(/_/g, ' ')} was landed but is not conformed into a fact table.`);
           return { rowsWritten, notes };
       }
+    }
+
+    if (restated.length) {
+      notes.push(
+        `Restated ${restated.length} closed month${restated.length === 1 ? '' : 's'} from QuickBooks ` +
+          `(${restated.length <= 4 ? restated.map((m) => m.slice(0, 7)).join(', ') : `${restated[0]!.slice(0, 7)} … ${restated[restated.length - 1]!.slice(0, 7)}`}): ` +
+          `imported with an older P&L logic, now as QuickBooks prints them — Other Income and Other Expenses ` +
+          `(depreciation, amortization, interest) on their own lines below net operating income.`,
+      );
     }
 
     return { rowsWritten, notes };

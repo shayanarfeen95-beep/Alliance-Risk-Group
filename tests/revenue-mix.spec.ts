@@ -85,9 +85,10 @@ describe('revenue mix', () => {
   it('narrows to one business line', async () => {
     const mix = await loadRevenueMix(harness.db, session, { months, divisionCode: 'SHRC' });
     expect(mix.lines.map((line) => line.key)).toEqual(['SHRC']);
+    // Each month: existing revenue (same month last year) + existing growth + new logos = revenue.
     expect(mix.byMonth).toEqual([
-      { month: '2026-01-01', existing: 0, netNew: 2000 },
-      { month: '2026-02-01', existing: 3000, netNew: 0 },
+      { month: '2026-01-01', existing: 0, netNew: 2000, base: 0, growth: 0, total: 2000 },
+      { month: '2026-02-01', existing: 3000, netNew: 0, base: 0, growth: 3000, total: 3000 },
     ]);
   });
 
@@ -153,15 +154,19 @@ describe('revenue mix', () => {
         total: 34500,
         netNew: 2500,
         newCustomers: 1,
-        existingBase: 21950 + 1000 + 400,
-        existingGrowth: 8050 + 600,
+        // Existing revenue: what every existing customer billed in the same months last year.
+        existingBase: 21950 + 1000 + 900 + 500,
+        // Existing growth, net: Centrica +8,050, Grower +600, Shrinker −500, Gone −500.
+        existingGrowth: 8050 + 600 - 500 - 500,
+        existingIncrease: 8050 + 600,
         existingDecline: 500,
         lostRevenue: 500,
         lostCustomers: 1,
         crossSell: 0,
       });
-      // The bridge adds up.
-      expect(shrc.priorYearTotal - shrc.lostRevenue - shrc.existingDecline + shrc.existingGrowth + shrc.netNew).toBe(shrc.total);
+      // The three parts add up to revenue, and the gross detail to the net growth.
+      expect(shrc.existingBase + shrc.existingGrowth + shrc.netNew).toBe(shrc.total);
+      expect(shrc.existingIncrease - shrc.existingDecline - shrc.lostRevenue).toBe(shrc.existingGrowth);
       expect(mix.topNew.map((c) => c.name)).toEqual(['1500 - Fresh Logo LLC']);
       const centrica = mix.customers.find((c) => c.customerId === 'acct:9663')!;
       expect(centrica).toMatchObject({ kind: 'existing', firstMonth: '2025-02', name: '9663 - SmartWatt Energy, Inc.' });
@@ -171,4 +176,22 @@ describe('revenue mix', () => {
       await other.close();
     }
   }, 180_000);
+
+  it('writes the customer-level spreadsheet, with the rules and every customer', async () => {
+    const { revenueMixCsv } = await import('@/lib/export/revenue-mix-csv');
+    const { sumLines } = await import('@/lib/billing/revenue-mix');
+    const mix = await loadRevenueMix(harness.db, session, { months });
+    const group = sumLines('GROUP:Both', 'Both (SHRC + LITS)', mix.lines.filter((line) => ['SHRC', 'LITS'].includes(line.key)));
+    expect(group.total).toBe(5500);
+    const csv = revenueMixCsv(mix, {
+      periodLabel: 'Jan 26 – Feb 26',
+      priorLabel: 'Jan 25 – Feb 25',
+      plRevenue: new Map([['SHRC', 5000]]),
+      groups: [group],
+    });
+    expect(csv).toMatch(/HOW EACH CUSTOMER IS CLASSIFIED/);
+    expect(csv).toMatch(/Both \(SHRC \+ LITS\)/);
+    expect(csv).toMatch(/SHRC,Beta,,New logo,2026-01,2026-01,0\.00,2000\.00,0\.00,0\.00,2000\.00,2000\.00,/);
+    expect(csv).toMatch(/LITS,Acme,,Existing — new to this line \(cross-sell\)/);
+  });
 });

@@ -100,7 +100,9 @@ export async function GET(request: Request) {
 
     // The registered SharePoint files: re-read when modified, flagged as changed.
     const sharePoint = await import('@/lib/connectors/sharepoint')
-      .then(async (module) => ((await module.sharePointConnection(db)) ? module.syncSharePoint(db) : null))
+      // Shared links are read as a guest, so this runs whenever links are
+      // registered — with or without a Microsoft 365 sign-in.
+      .then(async (module) => ((await db.select().from(t.sharepointSource).limit(1)).length ? module.syncSharePoint(db) : null))
       .catch((error: unknown) => ({ errors: [error instanceof Error ? error.message : String(error)] }));
 
     return NextResponse.json({ ok: true, ran: done.length, slices: done, sharePoint });

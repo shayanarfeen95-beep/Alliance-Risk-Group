@@ -43,6 +43,8 @@ const CAPABILITIES: Record<SessionUser['role'], Capability[]> = {
   EXECUTIVE: ['VIEW_CONSOLIDATED'],
   DIVISION_MANAGER: ['LOCK_FORECAST'],
   VIEWER: [],
+  // Sales dashboards only; never QuickBooks figures (lib/auth/pages.ts).
+  SALES: [],
 };
 
 export function can(user: SessionUser, capability: Capability): boolean {

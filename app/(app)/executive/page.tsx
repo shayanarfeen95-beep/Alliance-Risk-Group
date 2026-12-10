@@ -1,3 +1,4 @@
+import { requirePage } from '@/lib/auth/access';
 import type { Metadata } from 'next';
 import { AlertTriangle, CircleAlert, FileText } from 'lucide-react';
 import { loadDashboardContext, type SearchParams } from '@/lib/dashboards/context';
@@ -19,6 +20,7 @@ export default async function ExecutivePage({
 }: {
   searchParams: Promise<SearchParams>;
 }) {
+  await requirePage('executive');
   const context = await loadDashboardContext(await searchParams);
   const { session, divisionCode } = context;
   const colors = buildDivisionColorMap(session.bundle.divisions);

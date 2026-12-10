@@ -1,3 +1,4 @@
+import { requirePage } from '@/lib/auth/access';
 import type { Metadata } from 'next';
 import { getDb } from '@/lib/db/client';
 import { loadDashboardContext, type SearchParams } from '@/lib/dashboards/context';
@@ -27,6 +28,7 @@ export default async function ViewsPage({
 }: {
   searchParams: Promise<SearchParams>;
 }) {
+  await requirePage('views');
   const context = await loadDashboardContext(await searchParams);
   const db = await getDb();
   const views = await listViews(db, context.user);

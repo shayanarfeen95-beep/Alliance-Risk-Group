@@ -52,6 +52,7 @@ export const userRole = pgEnum('user_role', [
   'EXECUTIVE', // CEO/COO — full read, no ingestion
   'DIVISION_MANAGER', // scoped to entitled divisions
   'VIEWER', // read-only, scoped
+  'SALES', // sales dashboards only — never QuickBooks figures
 ]);
 
 /** §2 Rule 3: every financial view states its basis. Never mix silently. */
@@ -74,6 +75,8 @@ export const reportingLine = pgEnum('reporting_line', [
   'cogs',
   'payroll_expense', // MEMO — a component of opex
   'opex',
+  'other_income', // QuickBooks' "Other Income" section — below net operating income
+  'other_expense', // QuickBooks' "Other Expenses" section — depreciation, amortization, interest
 ]);
 
 /** Budget line items. GP and NP are derived, never loaded (§4.4). */
@@ -113,6 +116,10 @@ export const users = pgTable(
     role: userRole('role').notNull().default('VIEWER'),
     /** false = scoped to the rows in user_division_access. */
     canViewConsolidated: boolean('can_view_consolidated').notNull().default(false),
+    /** The dashboards this user may open. NULL = the role's default set. */
+    pageAccess: text('page_access').array(),
+    /** May this user see QuickBooks figures at all? NULL = the role's default. */
+    canViewFinancials: boolean('can_view_financials'),
     isActive: boolean('is_active').notNull().default(true),
     lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -185,6 +192,8 @@ export const dimPeriod = pgTable('dim_period', {
   closedAt: timestamp('closed_at', { withTimezone: true }),
   closedBy: uuid('closed_by').references(() => users.id),
   restatementVersion: integer('restatement_version').notNull().default(1),
+  /** The P&L logic the month was imported with (see PL_LOGIC_VERSION). */
+  plLogicVersion: text('pl_logic_version'),
 });
 
 // ---------------------------------------------------------------------------
@@ -264,6 +273,12 @@ export const factPlActual = pgTable(
     cogs: money('cogs').notNull().default('0'),
     payrollExpense: money('payroll_expense').notNull().default('0'),
     opex: money('opex').notNull().default('0'),
+    /** QuickBooks' Other Income section. Below net operating income. */
+    otherIncome: money('other_income').notNull().default('0'),
+    /** QuickBooks' Other Expenses section. Below net operating income. */
+    otherExpense: money('other_expense').notNull().default('0'),
+    /** MEMO — depreciation and amortization, already inside opex or other expense. */
+    depreciationAmortization: money('depreciation_amortization').notNull().default('0'),
     basis: accountingBasis('basis').notNull().default('accrual'),
     sourceSystem: sourceSystem('source_system').notNull(),
     loadRunId: uuid('load_run_id').references(() => loadRun.id),

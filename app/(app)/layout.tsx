@@ -1,6 +1,7 @@
 import { Suspense } from 'react';
 import { redirect } from 'next/navigation';
 import { getSessionUser } from '@/lib/auth/session';
+import { seesFinancials, userPages } from '@/lib/auth/pages';
 import { getDb } from '@/lib/db/client';
 import { canSeeConsolidated, scopeDivisions } from '@/lib/auth/scope';
 import { loadShellData } from '@/lib/dashboards/shell';
@@ -29,7 +30,12 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   return (
     <div className="flex min-h-dvh flex-col md:flex-row">
       <Suspense fallback={<div className="hidden w-[208px] shrink-0 md:block" />}>
-        <Sidebar userName={user.name} userRole={user.role} />
+        <Sidebar
+          userName={user.name}
+          userRole={user.role}
+          pages={userPages(user)}
+          showAdmin={seesFinancials(user)}
+        />
       </Suspense>
 
       <div className="flex min-w-0 flex-1 flex-col">

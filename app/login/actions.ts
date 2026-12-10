@@ -42,7 +42,8 @@ export async function login(_prev: LoginState, formData: FormData): Promise<Logi
   // "Sign in with HubSpot" and landing on the executive dashboard instead is a
   // small thing that reads as the button not working.
   const next = String(formData.get('next') ?? '');
-  redirect(next.startsWith('/') && !next.startsWith('//') ? next : '/executive');
+  // No destination: "/" sends each person to their own first dashboard.
+  redirect(next.startsWith('/') && !next.startsWith('//') ? next : '/');
 }
 
 export async function logout(): Promise<void> {

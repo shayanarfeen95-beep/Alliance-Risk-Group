@@ -36,10 +36,10 @@ const SYSTEMS: Array<{ name: string; status: 'Connected' | 'Pending' | 'Optional
     name: 'SharePoint (budget and 10X plan files)',
     status: 'Pending',
     what:
-      'The revised annual budget, the 10X plan and the 2027 budget, read from the specific Excel files Westport designates — not the whole folder.',
-    refresh: 'Will follow the same daily refresh once connected.',
+      'The revised annual budget, the 10X plan and the 2027 budget, read from the specific files Westport registers — never the rest of SharePoint. A file shared as “Anyone with the link” (view only) needs no Microsoft login; folders and organisation-only links use the optional Microsoft 365 sign-in.',
+    refresh: 'Every morning, and on “Read SharePoint now”. A changed file is flagged.',
     manage:
-      'Waiting on Westport (Chris, Mario, Scott) for the file location and access. Until then, upload a budget or forecast in Admin → Budget upload.',
+      'Built and ready — waiting on Westport to paste each file’s “Anyone with the link” link in Admin → SharePoint. Or upload a budget or forecast in Admin → Budget upload.',
   },
   {
     name: 'AI assistant',
@@ -97,8 +97,10 @@ export function SystemsReference() {
           ))}
         </ul>
         <p className="mt-3 text-[11px] text-[var(--text-muted)]">
-          Sign-ins: each person signs in with their own email; access and divisions are set in Admin → People &amp;
-          access. Passwords and keys are never shown in the app.
+          Sign-ins: each person signs in with their own email. In Admin → People &amp; access each person has a role
+          (the Sales role sees Sales, HubSpot Leadership, Marketing and Views, and no QuickBooks figures anywhere —
+          including the assistant), their divisions, and optionally their own choice of dashboards. Passwords and keys
+          are never shown in the app.
         </p>
       </Card>
     </div>

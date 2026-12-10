@@ -45,7 +45,7 @@ export const listSharePointDocuments: ToolDefinition = {
   async run(input, context) {
     const connection = await sharePointConnection(context.db);
     let refreshNote: string | null = null;
-    if (input.refresh === true && connection) {
+    if (input.refresh === true) {
       const outcome = await syncSharePoint(context.db);
       refreshNote = `Re-read ${outcome.documents} documents (${outcome.read} opened)${outcome.changed.length ? `; changed: ${outcome.changed.join(', ')}` : ''}${outcome.errors.length ? `; problems: ${outcome.errors.join(' · ')}` : ''}.`;
     }

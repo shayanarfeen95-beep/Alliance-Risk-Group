@@ -71,6 +71,39 @@ export interface PlMeasures {
   /** MEMO — already inside opex. */
   payrollExpense: Decimal;
   opex: Decimal;
+  /** QuickBooks' Other Income section — below net operating income. */
+  otherIncome: Decimal;
+  /** QuickBooks' Other Expenses section — depreciation, amortization, interest. */
+  otherExpense: Decimal;
+  /** MEMO — depreciation and amortization, already inside opex or otherExpense. */
+  depreciationAmortization: Decimal;
+}
+
+/** Every money field of a P&L, for sums that must not miss one. */
+export const PL_FIELDS_ALL: Array<keyof PlMeasures> = [
+  'revenue',
+  'payrollDirect',
+  'cogs',
+  'payrollExpense',
+  'opex',
+  'otherIncome',
+  'otherExpense',
+  'depreciationAmortization',
+];
+
+/** Gross profit − operating expenses: QuickBooks' Net Operating Income. */
+export function netOperatingIncomeOf(pl: PlMeasures): Decimal {
+  return pl.revenue.minus(pl.cogs).minus(pl.opex);
+}
+
+/** Other income − other expenses: QuickBooks' Net Other Income. */
+export function netOtherIncomeOf(pl: PlMeasures): Decimal {
+  return pl.otherIncome.minus(pl.otherExpense);
+}
+
+/** Net operating income + net other income: QuickBooks' Net Income. */
+export function netProfitOf(pl: PlMeasures): Decimal {
+  return netOperatingIncomeOf(pl).plus(netOtherIncomeOf(pl));
 }
 
 export interface BsMeasures {
@@ -267,6 +300,9 @@ const ZERO_PL: PlMeasures = {
   cogs: new Decimal(0),
   payrollExpense: new Decimal(0),
   opex: new Decimal(0),
+  otherIncome: new Decimal(0),
+  otherExpense: new Decimal(0),
+  depreciationAmortization: new Decimal(0),
 };
 
 export function emptyPl(): PlMeasures {
@@ -622,6 +658,9 @@ export async function loadFactBundle(
       cogs: d(row.cogs),
       payrollExpense: d(row.payrollExpense),
       opex: d(row.opex),
+      otherIncome: d(row.otherIncome),
+      otherExpense: d(row.otherExpense),
+      depreciationAmortization: d(row.depreciationAmortization),
     });
   }
 
@@ -698,6 +737,9 @@ export async function loadFactBundle(
     opex: 'opex',
     payroll_direct: 'payrollDirect',
     payroll_expense: 'payrollExpense',
+    other_income: 'otherIncome',
+    other_expense: 'otherExpense',
+    depreciation_amortization: 'depreciationAmortization',
   };
   for (const row of companyTotalRows) {
     if (row.statement === 'PL_UNASSIGNED') {
@@ -891,11 +933,7 @@ export function sumPl(bundle: FactBundle, month: MonthKey, divisions: string[]):
   for (const division of divisions) {
     const row = bundle.pl.get(key(month, division));
     if (!row) continue;
-    total.revenue = total.revenue.plus(row.revenue);
-    total.payrollDirect = total.payrollDirect.plus(row.payrollDirect);
-    total.cogs = total.cogs.plus(row.cogs);
-    total.payrollExpense = total.payrollExpense.plus(row.payrollExpense);
-    total.opex = total.opex.plus(row.opex);
+    for (const field of PL_FIELDS_ALL) total[field] = total[field].plus(row[field]);
   }
   return total;
 }
@@ -909,11 +947,7 @@ export function sumPlOverMonths(
   const total = emptyPl();
   for (const month of months) {
     const monthly = sumPl(bundle, month, divisions);
-    total.revenue = total.revenue.plus(monthly.revenue);
-    total.payrollDirect = total.payrollDirect.plus(monthly.payrollDirect);
-    total.cogs = total.cogs.plus(monthly.cogs);
-    total.payrollExpense = total.payrollExpense.plus(monthly.payrollExpense);
-    total.opex = total.opex.plus(monthly.opex);
+    for (const field of PL_FIELDS_ALL) total[field] = total[field].plus(monthly[field]);
   }
   return total;
 }
@@ -1007,7 +1041,70 @@ export function companyPl(bundle: FactBundle, month: MonthKey): PlMeasures | nul
     cogs: lines.get('cogs') ?? zero,
     payrollExpense: lines.get('payroll_expense') ?? zero,
     opex: lines.get('opex') ?? zero,
+    otherIncome: lines.get('other_income') ?? zero,
+    otherExpense: lines.get('other_expense') ?? zero,
+    depreciationAmortization: lines.get('depreciation_amortization') ?? zero,
   };
+}
+
+/** QuickBooks' own printed totals on the P&L, summed over months. */
+export interface QboPrintedPl {
+  totalIncome: Decimal | null;
+  grossProfit: Decimal | null;
+  totalExpenses: Decimal | null;
+  netOperatingIncome: Decimal | null;
+  totalOtherIncome: Decimal | null;
+  totalOtherExpenses: Decimal | null;
+  netOtherIncome: Decimal | null;
+  netIncome: Decimal | null;
+  /** Months that carry QuickBooks' printed totals (pulled after this was added). */
+  monthsWithTotals: number;
+}
+
+/**
+ * What QuickBooks itself prints as Total Income, Gross Profit, Net Income…,
+ * added up over the months. A line QuickBooks printed in no month is null;
+ * a missing Other Income section in one month is zero for that month, as
+ * QuickBooks omits an empty section.
+ */
+export function qboPrintedPl(bundle: FactBundle, months: MonthKey[]): QboPrintedPl {
+  const names = {
+    totalIncome: 'qbo_total_income',
+    grossProfit: 'qbo_gross_profit',
+    totalExpenses: 'qbo_total_expenses',
+    netOperatingIncome: 'qbo_net_operating_income',
+    totalOtherIncome: 'qbo_total_other_income',
+    totalOtherExpenses: 'qbo_total_other_expenses',
+    netOtherIncome: 'qbo_net_other_income',
+    netIncome: 'qbo_net_income',
+  } as const;
+  const out = { monthsWithTotals: 0 } as QboPrintedPl;
+  for (const field of Object.keys(names) as Array<keyof typeof names>) out[field] = null;
+  for (const month of months) {
+    const lines = bundle.company.get(`PL|${month}`);
+    if (!lines?.has('qbo_net_income')) continue;
+    out.monthsWithTotals += 1;
+    const zero = new Decimal(0);
+    const netIncome = lines.get('qbo_net_income')!;
+    const income = lines.get('qbo_total_income') ?? zero;
+    // QuickBooks leaves a subtotal off when it would repeat the line above it:
+    // no Other sections → no Net Operating Income (it equals Net Income); no
+    // COGS → no Gross Profit (it equals Total Income).
+    const month_: Record<keyof typeof names, Decimal> = {
+      totalIncome: income,
+      grossProfit: lines.get('qbo_gross_profit') ?? income.minus(lines.get('qbo_total_cogs') ?? zero),
+      totalExpenses: lines.get('qbo_total_expenses') ?? zero,
+      netOperatingIncome: lines.get('qbo_net_operating_income') ?? netIncome,
+      totalOtherIncome: lines.get('qbo_total_other_income') ?? zero,
+      totalOtherExpenses: lines.get('qbo_total_other_expenses') ?? zero,
+      netOtherIncome: lines.get('qbo_net_other_income') ?? zero,
+      netIncome,
+    };
+    for (const field of Object.keys(names) as Array<keyof typeof names>) {
+      out[field] = (out[field] ?? zero).plus(month_[field]);
+    }
+  }
+  return out;
 }
 
 export function sumBudget(

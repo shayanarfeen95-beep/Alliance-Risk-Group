@@ -1,3 +1,5 @@
+import { requirePage } from '@/lib/auth/access';
+import { seesFinancials } from '@/lib/auth/pages';
 import type { Metadata } from 'next';
 import { loadDashboardContext, type SearchParams } from '@/lib/dashboards/context';
 import { loadHubspotDashboard } from '@/lib/dashboards/hubspot';
@@ -56,6 +58,7 @@ export default async function HubspotPage({
 }: {
   searchParams: Promise<SearchParams>;
 }) {
+  const viewer = await requirePage('hubspot');
   const resolvedParams = await searchParams;
   const context = await loadDashboardContext(resolvedParams);
   const { session, divisionCode, range, owners, ownerName } = context;
@@ -121,7 +124,11 @@ export default async function HubspotPage({
   // comparison as the Account billing page; invoices from January of last
   // year, the first QuickBooks billing pull's horizon.
   const billingHorizon = new Date(Date.UTC(new Date().getUTCFullYear() - 1, 0, 1));
-  const billing = await loadAccountBilling(await getDb(), scope.session, {
+  // QuickBooks billing only for those who may see QuickBooks figures; without
+  // it the Billed column and the deal panel's billing are simply not drawn.
+  const billing = !seesFinancials(viewer)
+    ? null
+    : await loadAccountBilling(await getDb(), scope.session, {
     wonFrom: new Date(Date.UTC(2000, 0, 1)),
     wonTo: new Date(Date.now() + 24 * 60 * 60 * 1000),
     billingFrom: billingHorizon,

@@ -1,3 +1,4 @@
+import { requirePage } from '@/lib/auth/access';
 import type { Metadata } from 'next';
 import { loadDashboardContext, type SearchParams } from '@/lib/dashboards/context';
 import { loadMarketing } from '@/lib/dashboards/marketing';
@@ -15,6 +16,7 @@ export default async function MarketingPage({
 }: {
   searchParams: Promise<SearchParams>;
 }) {
+  await requirePage('marketing');
   const context = await loadDashboardContext(await searchParams);
   const { session, divisionCode } = context;
   const model = loadMarketing(session, divisionCode);

@@ -207,6 +207,8 @@ export const SETTING_NAMES: Record<string, string> = {
 
 export const AUDIT_NAMES: Record<string, string> = {
   AUDIT_PACK_EXPORTED: 'Audit pack downloaded',
+  REVENUE_MIX_EXPORTED: 'Revenue mix spreadsheet downloaded',
+  DIVISION_GROUPS_SAVED: 'Division groups saved',
   COMMENTARY_DRAFTED: 'Monthly summary drafted',
   DEPLOYMENT_INITIALISED: 'System set up',
   FINANCE_EXPORTED: 'Finance CSV downloaded',

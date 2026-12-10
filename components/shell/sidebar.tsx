@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { ROLE_LABELS, type AccessRole } from '@/lib/auth/pages';
 
 /**
  * Navigation, grouped by what you came here to do.
@@ -57,7 +58,39 @@ const NAV_GROUPS: Array<{ label: string; items: Array<{ href: string; label: str
   },
 ];
 
-export function Sidebar({ userName, userRole }: { userName: string; userRole: string }) {
+const PAGE_OF_HREF: Record<string, string> = {
+  '/executive': 'executive',
+  '/finance': 'finance',
+  '/sales': 'sales',
+  '/hubspot': 'hubspot',
+  '/accounts': 'accounts',
+  '/revenue-mix': 'revenue_mix',
+  '/marketing': 'marketing',
+  '/views': 'views',
+  '/forecast': 'forecast',
+  '/kpi-dictionary': 'kpi_dictionary',
+};
+
+export function Sidebar({
+  userName,
+  userRole,
+  pages,
+  showAdmin,
+}: {
+  userName: string;
+  userRole: string;
+  /** The dashboards this person may open; only those are listed. */
+  pages: string[];
+  showAdmin: boolean;
+}) {
+  // Only what this person may open (lib/auth/pages.ts); a group left empty
+  // is not drawn at all.
+  const groups = NAV_GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter((item) =>
+      item.href === '/admin' ? showAdmin : pages.includes(PAGE_OF_HREF[item.href] ?? ''),
+    ),
+  })).filter((group) => group.items.length);
   const pathname = usePathname();
   const searchParams = useSearchParams();
 
@@ -97,7 +130,7 @@ export function Sidebar({ userName, userRole }: { userName: string; userRole: st
       </div>
 
       <div className="flex-1 overflow-y-auto px-2.5 py-2">
-        {NAV_GROUPS.map((group) => (
+        {groups.map((group) => (
           <div key={group.label} className="mb-3 last:mb-0">
             <p
               className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-[0.07em]"
@@ -136,7 +169,7 @@ export function Sidebar({ userName, userRole }: { userName: string; userRole: st
         <div className="mb-2.5">
           <p className="truncate text-[12px] font-medium leading-tight">{userName}</p>
           <p className="text-[10.5px] capitalize text-[var(--text-muted)]">
-            {userRole.toLowerCase().replace('_', ' ')}
+            {ROLE_LABELS[userRole as AccessRole] ?? userRole.toLowerCase().replace('_', ' ')}
           </p>
         </div>
         <div className="flex items-center gap-2">

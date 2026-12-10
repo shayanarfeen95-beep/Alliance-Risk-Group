@@ -1,3 +1,4 @@
+import { requirePage } from '@/lib/auth/access';
 import type { Metadata } from 'next';
 import { Suspense } from 'react';
 import { KPI_REGISTRY, isSpecKpi } from '@/lib/semantic/registry';
@@ -40,6 +41,7 @@ function sourceKey(source: string): KpiItem['sourceKey'] {
 }
 
 export default async function KpiDictionaryPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
+  await requirePage('kpi_dictionary');
   const context = await loadDashboardContext(await searchParams);
   const { session, divisionCode } = context;
   const categoryLabel = new Map(CATEGORIES.map((c) => [c.key, c.label]));

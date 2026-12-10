@@ -383,6 +383,9 @@ function renderChart({
     <BarChart
       data={data}
       layout={horizontal ? 'vertical' : 'horizontal'}
+      // A stack with a negative part (growth that is a decline) draws it below
+      // zero instead of overlapping the positive parts.
+      stackOffset={stacked ? 'sign' : undefined}
       // Room above the bars (or beside them) for the printed values.
       margin={{ top: labelled && !horizontal ? 20 : 8, right: labelled && horizontal ? 44 : 8, bottom: 0, left: 0 }}
       barCategoryGap={horizontal ? '18%' : '22%'}

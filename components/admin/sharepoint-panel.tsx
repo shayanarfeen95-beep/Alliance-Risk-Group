@@ -57,6 +57,21 @@ export function SharePointPanel({
           title="SharePoint"
           subtitle="The budget, forecast and 10X plan files — read only from the links registered here, never the rest of SharePoint"
         />
+        <div className="mb-3 rounded-[8px] p-3 text-[12px] leading-relaxed" style={{ background: 'var(--surface-2)' }}>
+          <p className="font-semibold">No Microsoft login needed — share a link</p>
+          <ol className="mt-1 list-decimal space-y-0.5 pl-5 text-[11.5px] text-[var(--text-secondary)]">
+            <li>In SharePoint, open the file (the 2027 budget, the 10X plan…) and press <strong>Share</strong>.</li>
+            <li>
+              Choose <strong>Anyone with the link</strong> and <strong>Can view</strong>, then <strong>Copy link</strong>.
+            </li>
+            <li>Paste it below, give it a label and say what it is, then press <strong>Read SharePoint now</strong>.</li>
+          </ol>
+          <p className="mt-1 text-[11px] text-[var(--text-muted)]">
+            The dashboard opens that one file as a guest — it has no account, cannot see anything else, and cannot change
+            the file. Remove the link here, or stop sharing it in SharePoint, and it can no longer be read. Folders, and
+            files shared only inside the organisation, need the Microsoft 365 sign-in instead.
+          </p>
+        </div>
         <div className="grid gap-4 lg:grid-cols-[1fr_1.2fr]">
           <div className="space-y-2 text-[12px]">
             <p>
@@ -64,29 +79,29 @@ export function SharePointPanel({
               {connected ? (
                 <span style={{ color: 'var(--status-good)' }}>Connected{accountLabel ? ` · ${accountLabel}` : ''}</span>
               ) : (
-                <span style={{ color: 'var(--status-serious)' }}>Not connected</span>
+                <span className="text-[var(--text-secondary)]">Not signed in — shared links are read without it</span>
               )}
             </p>
             {!connected && canEdit ? (
               composioReady ? (
                 <a
                   href="/api/connect/sharepoint/start"
-                  className="inline-flex items-center gap-1.5 rounded-[6px] px-3 py-1.5 text-[12px] font-semibold"
-                  style={{ background: 'var(--text-primary)', color: 'var(--text-inverse)' }}
+                  className="inline-flex items-center gap-1.5 rounded-[6px] border px-3 py-1.5 text-[12px] font-medium"
+                  style={{ borderColor: 'var(--border-strong)' }}
+                  title="Only needed for folders, or for files shared only inside the organisation"
                 >
-                  Sign in with Microsoft 365
+                  Optional: sign in with Microsoft 365
                 </a>
               ) : (
                 <p className="text-[11.5px] text-[var(--text-muted)]">The connection service is not configured on this deployment.</p>
               )
             ) : null}
             <p className="text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-              Read-only. The account that signs in needs access only to the files below; the dashboard opens nothing it
-              was not given a link to. Files are re-read every morning and when you press Read now; a file changed since
-              it was last read is flagged here and to the assistant.
+              Read-only either way. The dashboard opens nothing it was not given a link to. Files are re-read every morning
+              and when you press Read now; a file changed since it was last read is flagged here and to the assistant.
             </p>
             <form action={read}>
-              <ReadButton disabled={!connected || sources.length === 0} />
+              <ReadButton disabled={sources.length === 0} />
             </form>
             {readState?.error ? <p className="text-[11.5px]" style={{ color: 'var(--status-critical)' }}>{readState.error}</p> : null}
             {readState?.ok ? <p className="text-[11.5px]" style={{ color: 'var(--status-good)' }}>{readState.ok}</p> : null}
@@ -98,7 +113,7 @@ export function SharePointPanel({
               name="url"
               required
               disabled={!canEdit}
-              placeholder="https://westport.sharepoint.com/:x:/s/Finance/… (a file or a folder link)"
+              placeholder="https://…sharepoint.com/:x:/s/Finance/… — an “Anyone with the link” file link"
               className="h-8 rounded-[6px] border px-2 text-[12px]"
               style={{ borderColor: 'var(--border-strong)', background: 'var(--surface-1)' }}
             />

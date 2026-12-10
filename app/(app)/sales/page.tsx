@@ -1,3 +1,5 @@
+import { requirePage } from '@/lib/auth/access';
+import { seesFinancials } from '@/lib/auth/pages';
 import type { Metadata } from 'next';
 import { loadDashboardContext, type SearchParams } from '@/lib/dashboards/context';
 import { loadSales } from '@/lib/dashboards/sales';
@@ -31,6 +33,7 @@ export default async function SalesPage({
 }: {
   searchParams: Promise<SearchParams>;
 }) {
+  const viewer = await requirePage('sales');
   const params = await searchParams;
   const context = await loadDashboardContext(params);
   const { session, divisionCode, range, owners, ownerName, inactiveOwners } = context;
@@ -52,7 +55,11 @@ export default async function SalesPage({
       return inactiveOwners.includes(row.owner) ? { ...row, owner: `${row.owner} (inactive)` } : row;
     });
   const billingHorizon = new Date(Date.UTC(new Date().getUTCFullYear() - 1, 0, 1));
-  const billing = await loadAccountBilling(await getDb(), session, {
+  // QuickBooks billing only for those who may see QuickBooks figures; without
+  // it the Billed column and the deal panel's billing are simply not drawn.
+  const billing = !seesFinancials(viewer)
+    ? null
+    : await loadAccountBilling(await getDb(), session, {
     wonFrom: new Date(Date.UTC(2000, 0, 1)),
     wonTo: new Date(Date.now() + 24 * 60 * 60 * 1000),
     billingFrom: billingHorizon,

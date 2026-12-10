@@ -163,6 +163,9 @@ export async function buildAuditPack(
         entry.lines.cogs ?? '0',
         entry.lines.payroll_expense ?? '0',
         entry.lines.opex ?? '0',
+        entry.lines.other_income ?? '0',
+        entry.lines.other_expense ?? '0',
+        entry.lines.depreciation_amortization ?? '0',
         entry.loadRunId ?? '',
       ]);
     }
@@ -170,7 +173,19 @@ export async function buildAuditPack(
 
   files['03_pl_actuals.csv'] = strToU8(
     csv(
-      ['period_month', 'division_code', 'revenue', 'payroll_direct_MEMO', 'cogs', 'payroll_expense_MEMO', 'opex', 'load_run_id'],
+      [
+        'period_month',
+        'division_code',
+        'revenue',
+        'payroll_direct_MEMO',
+        'cogs',
+        'payroll_expense_MEMO',
+        'opex',
+        'other_income',
+        'other_expense',
+        'depreciation_amortization_MEMO',
+        'load_run_id',
+      ],
       [
         ...plRows.map((row) => [
           row.periodMonth,
@@ -184,6 +199,9 @@ export async function buildAuditPack(
           row.cogs,
           row.payrollExpense,
           row.opex,
+          row.otherIncome,
+          row.otherExpense,
+          row.depreciationAmortization,
           row.loadRunId ?? '',
         ]),
         ...classRows,

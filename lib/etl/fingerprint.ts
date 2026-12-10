@@ -52,7 +52,11 @@ async function loaded(db: Database, entity: string, month: string): Promise<bool
  */
 // 2026-10-29.1: the P&L also records payroll and account detail for classes
 // outside the divisions (Z Alloc, Not Specified), which ARG Total now includes.
-export const CONFORM_VERSION = '2026-10-29.1';
+// 2026-12-10.1: the P&L follows QuickBooks' structure — Other Income and Other
+// Expenses on their own lines, depreciation and amortization as a memo, and
+// QuickBooks' printed totals (Net Income) kept for the tie-out. Closed months
+// imported before this are restated once (see plNeedsRestatement).
+export const CONFORM_VERSION = '2026-12-10.1';
 
 /** Reports fetched one month at a time, fingerprinted per month. */
 const MONTHLY: Record<string, { cumulative: boolean }> = {

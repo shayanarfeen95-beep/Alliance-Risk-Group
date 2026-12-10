@@ -7,6 +7,10 @@ import {
   budgetFor,
   companyPl,
   hasPl,
+  netOperatingIncomeOf,
+  netOtherIncomeOf,
+  netProfitOf,
+  qboPrintedPl,
   sumPl,
   sumPlOverMonths,
   key,
@@ -15,6 +19,7 @@ import {
   type PlMeasures,
 } from '@/lib/semantic/facts';
 import { preferredBudgetScenario } from '@/lib/semantic/registry';
+import { divisionGroups, groupLabel } from '@/lib/division-groups';
 import { formatNumber } from '@/lib/format';
 import { formatMonth, formatMonthShort, monthRange, type MonthKey } from '@/lib/semantic/periods';
 
@@ -39,7 +44,16 @@ import { formatMonth, formatMonthShort, monthRange, type MonthKey } from '@/lib/
  * is computed here that the KPI registry computes differently.
  */
 
-export type LineId = 'revenue' | 'cogs' | 'gross_profit' | 'opex' | 'net_profit';
+export type LineId =
+  | 'revenue'
+  | 'cogs'
+  | 'gross_profit'
+  | 'opex'
+  | 'net_operating_income'
+  | 'other_income'
+  | 'other_expense'
+  | 'net_other_income'
+  | 'net_profit';
 
 export interface Figure {
   actual: number | null;
@@ -83,6 +97,8 @@ export interface ChangeRow {
 
 export interface TieOutRow {
   label: string;
+  /** A subtotal QuickBooks prints (Gross Profit, Net Income…). */
+  isSubtotal?: boolean;
   quickbooks: number;
   /** The four divisions added up. */
   divisions: number;
@@ -165,6 +181,8 @@ export interface DivisionBreakdownRow {
    * part of ARG Total, shown on its own row so the rows add up to it.
    */
   isOtherClass: boolean;
+  /** A group of divisions totalled together (e.g. Process Service = TP + LITS). */
+  isGroup?: boolean;
   revenue: number | null;
   grossProfit: number | null;
   grossMargin: number | null;
@@ -189,6 +207,8 @@ export interface FinanceViewModel {
   ytdLabel: string;
   /** "Year to date", or what the chosen period is called. */
   periodTitle: string;
+  /** The period chosen is just the reporting month, so month and period are one. */
+  periodIsMonth: boolean;
   priorYtdLabel: string;
   fiscalYear: number;
   hasData: boolean;
@@ -200,7 +220,14 @@ export interface FinanceViewModel {
     loaded: boolean;
     outlookSource: string;
   };
-  tieOut: { rows: TieOutRow[]; allTie: boolean } | null;
+  tieOut: {
+    rows: TieOutRow[];
+    allTie: boolean;
+    /** Compared with QuickBooks' printed totals (true) or with its Total column's rows. */
+    printedTotals: boolean;
+    /** How many months the tie-out covers. */
+    months: number;
+  } | null;
   workingCapital: WorkingCapitalBlock;
   balanceSheet: BalanceSheetRow[] | null;
   balanceCheck: { difference: number; passes: boolean } | null;
@@ -228,8 +255,16 @@ function pick(pl: PlMeasures, id: LineId): Decimal {
       return pl.opex;
     case 'gross_profit':
       return pl.revenue.minus(pl.cogs);
+    case 'net_operating_income':
+      return netOperatingIncomeOf(pl);
+    case 'other_income':
+      return pl.otherIncome;
+    case 'other_expense':
+      return pl.otherExpense;
+    case 'net_other_income':
+      return netOtherIncomeOf(pl);
     case 'net_profit':
-      return pl.revenue.minus(pl.cogs).minus(pl.opex);
+      return netProfitOf(pl);
   }
 }
 
@@ -249,8 +284,15 @@ function derive(b: BudgetLines, id: LineId): number | null {
       return b[id];
     case 'gross_profit':
       return b.revenue !== null && b.cogs !== null ? b.revenue - b.cogs : null;
+    // The budget carries revenue, COGS and OpEx only; other income and other
+    // expenses are not budgeted, so net profit's budget is the operating one.
+    case 'net_operating_income':
     case 'net_profit':
       return b.revenue !== null && b.cogs !== null && b.opex !== null ? b.revenue - b.cogs - b.opex : null;
+    case 'other_income':
+    case 'other_expense':
+    case 'net_other_income':
+      return null;
   }
 }
 
@@ -299,8 +341,12 @@ const MONEY_LINES: Array<{
   { id: 'revenue', label: 'Revenue', higherIsBetter: true, isSubtotal: false, formula: 'Total income from the QuickBooks P&L, all income accounts including sub-accounts.' },
   { id: 'cogs', label: 'Cost of goods sold', higherIsBetter: false, isSubtotal: false, formula: 'Total cost of goods sold from the QuickBooks P&L, including direct payroll.' },
   { id: 'gross_profit', label: 'Gross profit', higherIsBetter: true, isSubtotal: true, formula: 'Revenue − cost of goods sold.' },
-  { id: 'opex', label: 'Operating expenses', higherIsBetter: false, isSubtotal: false, formula: 'Total expenses from the QuickBooks P&L (including other expenses and administrative payroll).' },
-  { id: 'net_profit', label: 'Net profit', higherIsBetter: true, isSubtotal: true, formula: 'Gross profit − operating expenses.' },
+  { id: 'opex', label: 'Operating expenses', higherIsBetter: false, isSubtotal: false, formula: 'Total Expenses from the QuickBooks P&L, including administrative payroll. Other expenses (depreciation, amortization, interest) are below net operating income, as in QuickBooks.' },
+  { id: 'net_operating_income', label: 'Net operating income', higherIsBetter: true, isSubtotal: true, formula: 'Gross profit − operating expenses — QuickBooks’ Net Operating Income.' },
+  { id: 'other_income', label: 'Other income', higherIsBetter: true, isSubtotal: false, formula: 'QuickBooks’ Other Income section (e.g. interest income). Not revenue.' },
+  { id: 'other_expense', label: 'Other expenses', higherIsBetter: false, isSubtotal: false, formula: 'QuickBooks’ Other Expenses section — depreciation, amortization, interest. Not operating expense.' },
+  { id: 'net_other_income', label: 'Net other income', higherIsBetter: true, isSubtotal: false, formula: 'Other income − other expenses — QuickBooks’ Net Other Income.' },
+  { id: 'net_profit', label: 'Net profit', higherIsBetter: true, isSubtotal: true, formula: 'Net operating income + net other income — QuickBooks’ Net Income. The budget carries no other income or expenses, so its net profit is the operating one.' },
 ];
 
 const AGING_LABELS: Array<[string, string]> = [
@@ -465,9 +511,20 @@ export function loadFinance(
     };
   };
 
-  const memoLine = (id: 'payroll_direct' | 'payroll_expense', label: string, within: string): PlLine => {
+  const memoLine = (
+    id: 'payroll_direct' | 'payroll_expense' | 'depreciation_amortization',
+    label: string,
+    within: string,
+  ): PlLine => {
     const value = (pl: PlMeasures | null) =>
-      pl ? (id === 'payroll_direct' ? pl.payrollDirect : pl.payrollExpense).toNumber() : null;
+      pl
+        ? (id === 'payroll_direct'
+            ? pl.payrollDirect
+            : id === 'payroll_expense'
+              ? pl.payrollExpense
+              : pl.depreciationAmortization
+          ).toNumber()
+        : null;
     return {
       id,
       label,
@@ -476,7 +533,10 @@ export function loadFinance(
       isMemo: true,
       isRatio: false,
       higherIsBetter: false,
-      formula: `Payroll accounts inside ${within}. Already counted in ${within} — shown for visibility, never subtracted again.`,
+      formula:
+        id === 'depreciation_amortization'
+          ? `Depreciation and amortization accounts, inside ${within}. Already counted there — shown for visibility, never subtracted again.`
+          : `Payroll accounts inside ${within}. Already counted in ${within} — shown for visibility, never subtracted again.`,
       month: figure(value(monthPl), null),
       ytd: figure(value(ytdPl), null),
       fullYear: { budget: null, outlook: null },
@@ -485,6 +545,16 @@ export function loadFinance(
       priorYearYtd: value(priorYtdPl),
     };
   };
+
+  // Other income and expenses appear only where QuickBooks has them in reach
+  // of what is shown, as QuickBooks omits an empty section.
+  const anyValue = (line: PlLine) =>
+    [line.month.actual, line.ytd.actual, line.priorMonth, line.priorYear, line.priorYearYtd].some(
+      (value) => value !== null && Math.abs(value) >= 0.005,
+    );
+  const otherLines = (['other_income', 'other_expense'] as const).map((id) => byId.get(id)!);
+  const hasOther = otherLines.some(anyValue);
+  const dna = memoLine('depreciation_amortization', 'of which depreciation & amortization', 'other or operating expenses');
 
   const lines: PlLine[] = [
     byId.get('revenue')!,
@@ -495,7 +565,16 @@ export function loadFinance(
     ratioLine('gross_margin_pct', 'Gross margin %', 'gross_profit', true),
     byId.get('opex')!,
     memoLine('payroll_expense', 'of which administrative payroll', 'operating expenses'),
+    ...(!hasOther && anyValue(dna) ? [dna] : []),
     ratioLine('opex_pct', 'OpEx % of revenue', 'opex', false),
+    ...(hasOther
+      ? [
+          byId.get('net_operating_income')!,
+          ...otherLines.filter(anyValue),
+          ...(anyValue(dna) ? [dna] : []),
+          byId.get('net_other_income')!,
+        ]
+      : []),
     byId.get('net_profit')!,
     ratioLine('net_margin_pct', 'Net margin %', 'net_profit', true),
   ];
@@ -514,20 +593,100 @@ export function loadFinance(
   });
 
   // --- Tie-out to QuickBooks -----------------------------------------------
+  //
+  // Over the whole period chosen, not only its last month (Westport, December
+  // 2026: "the top numbers … reflect the last month in period … Shouldn't Ties
+  // to QuickBooks be the same?"). Each line is set against what QuickBooks
+  // itself PRINTS on the P&L — Total Income, Gross Profit, Net Income — so a
+  // line the dashboard put in the wrong place shows as a difference. (The old
+  // tie-out compared against the same rows the dashboard had added up, which
+  // can only ever agree with itself; it read "Ties" while Other Income sat in
+  // revenue.)
   let tieOut: FinanceViewModel['tieOut'] = null;
-  const company = isConsolidated ? companyPl(bundle, period.month) : null;
-  if (company && monthPl) {
-    const fourDivisions = sumPl(bundle, period.month, session.visibleDivisions);
-    const rows = (['revenue', 'cogs', 'opex'] as const).map((line) => {
-      const quickbooks = company[line].toNumber();
-      const argTotal = monthPl[line].toNumber();
-      const inDivisions = fourDivisions[line].toNumber();
-      const byClass = bundle.otherClasses
-        .map((other) => ({ name: other.name, amount: bundle.pl.get(key(period.month, other.code))?.[line] }))
-        .filter((entry): entry is { name: string; amount: Decimal } => Boolean(entry.amount && !entry.amount.isZero()));
+  // The months of the period with a P&L and QuickBooks' own total to compare.
+  const tieMonths = period.ytdMonths.filter((month) => hasPl(bundle, month, divisions) && companyPl(bundle, month));
+  if (isConsolidated && tieMonths.length) {
+    const argPl = sumPlOverMonths(bundle, tieMonths, divisions);
+    const divisionPl = sumPlOverMonths(bundle, tieMonths, session.visibleDivisions);
+    const printed = qboPrintedPl(bundle, tieMonths);
+    const fullyPrinted = printed.monthsWithTotals === tieMonths.length;
+    // Before QuickBooks' printed totals are loaded for every month, the Total
+    // column's rows are what there is to compare with.
+    const totalColumn = tieMonths.reduce<PlMeasures | null>((sum, month) => {
+      const c = companyPl(bundle, month)!;
+      if (!sum) return { ...c };
+      const out = { ...sum };
+      for (const field of Object.keys(c) as Array<keyof PlMeasures>) out[field] = sum[field].plus(c[field]);
+      return out;
+    }, null)!;
+    const qbo = (line: LineId): number | null => {
+      if (fullyPrinted) {
+        const value =
+          line === 'revenue'
+            ? printed.totalIncome
+            : line === 'cogs'
+              ? printed.totalIncome && printed.grossProfit
+                ? printed.totalIncome.minus(printed.grossProfit)
+                : null
+              : line === 'gross_profit'
+                ? printed.grossProfit
+                : line === 'opex'
+                  ? printed.totalExpenses
+                  : line === 'net_operating_income'
+                    ? printed.netOperatingIncome
+                    : line === 'other_income'
+                      ? printed.totalOtherIncome
+                      : line === 'other_expense'
+                        ? printed.totalOtherExpenses
+                        : line === 'net_other_income'
+                          ? printed.netOtherIncome
+                          : printed.netIncome;
+        return value ? value.toNumber() : null;
+      }
+      return pick(totalColumn, line).toNumber();
+    };
+    const LABELS: Array<[LineId, string, boolean]> = [
+      ['revenue', 'Total income (revenue)', false],
+      ['cogs', 'Cost of goods sold', false],
+      ['gross_profit', 'Gross profit', true],
+      ['opex', 'Operating expenses', false],
+      ['net_operating_income', 'Net operating income', true],
+      ['other_income', 'Other income', false],
+      ['other_expense', 'Other expenses', false],
+      ['net_profit', 'Net income', true],
+    ];
+    const rows = LABELS.filter(
+      ([line]) =>
+        (line !== 'other_income' && line !== 'other_expense') ||
+        !pick(argPl, line).isZero() ||
+        Math.abs(qbo(line) ?? 0) >= 0.005,
+    ).map(([line, label, isSubtotal]) => {
+      const quickbooks = qbo(line) ?? 0;
+      const argTotal = pick(argPl, line).toNumber();
+      const inDivisions = pick(divisionPl, line).toNumber();
+      const fields: Array<keyof PlMeasures> =
+        line === 'revenue' || line === 'cogs' || line === 'opex'
+          ? [line]
+          : line === 'other_income'
+            ? ['otherIncome']
+            : line === 'other_expense'
+              ? ['otherExpense']
+              : [];
+      const byClass = fields.length
+        ? bundle.otherClasses
+            .map((other) => ({
+              name: other.name,
+              amount: tieMonths.reduce(
+                (sum, month) => sum.plus(bundle.pl.get(key(month, other.code))?.[fields[0]!] ?? 0),
+                new Decimal(0),
+              ),
+            }))
+            .filter((entry) => !entry.amount.isZero())
+        : [];
       const difference = argTotal - quickbooks;
       return {
-        label: line === 'revenue' ? 'Revenue' : line === 'cogs' ? 'Cost of goods sold' : 'Operating expenses',
+        label,
+        isSubtotal,
         quickbooks,
         divisions: inDivisions,
         otherClasses: argTotal - inDivisions,
@@ -536,11 +695,16 @@ export function loadFinance(
           null,
         argTotal,
         difference,
-        // To the dollar: ARG Total is the same columns QuickBooks adds up.
+        // To the dollar.
         ties: Math.abs(difference) <= 1,
       };
     });
-    tieOut = { rows, allTie: rows.every((row) => row.ties) };
+    tieOut = {
+      rows,
+      allTie: rows.every((row) => row.ties),
+      printedTotals: fullyPrinted,
+      months: tieMonths.length,
+    };
   }
 
   // --- Balance sheet and working capital -----------------------------------
@@ -714,7 +878,7 @@ export function loadFinance(
     const pl = plFor(month);
     const revenue = pl ? pl.revenue.toNumber() : null;
     const grossProfit = pl ? pl.revenue.minus(pl.cogs).toNumber() : null;
-    const netProfit = pl ? pl.revenue.minus(pl.cogs).minus(pl.opex).toNumber() : null;
+    const netProfit = pl ? netProfitOf(pl).toNumber() : null;
     return {
       x: month,
       xLabel: formatMonthShort(month),
@@ -743,9 +907,9 @@ export function loadFinance(
         : null;
       const revenue = month ? month.revenue.toNumber() : null;
       const gp = month ? month.revenue.minus(month.cogs).toNumber() : null;
-      const np = month ? month.revenue.minus(month.cogs).minus(month.opex).toNumber() : null;
+      const np = month ? netProfitOf(month).toNumber() : null;
       const ytdRevenue = ytd ? ytd.revenue.toNumber() : null;
-      const ytdNp = ytd ? ytd.revenue.minus(ytd.cogs).minus(ytd.opex).toNumber() : null;
+      const ytdNp = ytd ? netProfitOf(ytd).toNumber() : null;
       // A class outside the divisions has no budget of its own.
       const budget = isOtherClass ? null : num(budgetFor(bundle, scenario, [period.month], codes, 'revenue', isTotal));
       return {
@@ -777,10 +941,16 @@ export function loadFinance(
         [period.month, ...period.ytdMonths].some((month) => bundle.pl.has(key(month, other.code))),
       )
       .map((other) => rowFor([other.code], other.name, other.code, null, false, true));
+    // Groups of divisions Westport reports together, as total rows after them.
+    const groupRows = divisionGroups(bundle.config, bundle.divisions.map((d) => d.divisionCode)).map((group) => ({
+      ...rowFor(group.divisions, groupLabel(group), `GROUP:${group.name}`, null, false),
+      isGroup: true,
+    }));
     divisionBreakdown = [
       ...bundle.divisions.map((d) =>
         rowFor([d.divisionCode], d.divisionName, d.divisionCode, divisionColors[d.divisionCode] ?? null, false),
       ),
+      ...groupRows,
       ...otherClassRows,
       rowFor(divisions, 'ARG Total', CONSOLIDATED_CODE, null, true),
     ];
@@ -802,6 +972,7 @@ export function loadFinance(
     ytdLabel: span(ytdFirst, ytdLast),
     priorYtdLabel: span(priorYtdFirst, priorYtdLast),
     periodTitle: options.periodTitle ?? 'Year to date',
+    periodIsMonth: period.ytdMonths.length === 1 && period.ytdMonths[0] === period.month,
     fiscalYear: period.fiscalYear,
     hasData: monthPl !== null,
     lines,

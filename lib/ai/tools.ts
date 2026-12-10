@@ -5,16 +5,31 @@ import type { Database } from '@/lib/db/client';
 import * as t from '@/lib/db/schema';
 import { can } from '@/lib/auth/scope';
 import type { SessionUser } from '@/lib/auth/session';
+import { seesFinancials } from '@/lib/auth/pages';
 import { formatMonth, monthRange, addMonths, type MonthKey } from '@/lib/semantic/periods';
 import { KPI_REGISTRY, getKpiDefinition, isSpecKpi, preferredBudgetScenario } from '@/lib/semantic/registry';
 import { openSemanticSession, resolveKpi, scopeFor, scopeLabel, CONSOLIDATED_CODE, type SemanticSession } from '@/lib/semantic/resolve';
 import { loadFinance, type Figure } from '@/lib/dashboards/finance';
 import { buildDivisionColorMap } from '@/lib/charts/colors';
 import { formatNumber } from '@/lib/format';
-import { companyPl, hasPl, isOtherClassCode, sumPl, key } from '@/lib/semantic/facts';
+import {
+  PL_FIELDS_ALL,
+  companyPl,
+  emptyPl,
+  hasPl,
+  isOtherClassCode,
+  key,
+  netOperatingIncomeOf,
+  netOtherIncomeOf,
+  netProfitOf,
+  qboPrintedPl,
+  sumPl,
+  sumPlOverMonths,
+} from '@/lib/semantic/facts';
 import { connectorStatuses, getConnector, type SourceSystemCode } from '@/lib/connectors';
 import { executeViewSpec, viewSpecJsonSchema, ViewSpecError } from './viewspec';
-import { loadRevenueMix } from '@/lib/billing/revenue-mix';
+import { loadRevenueMix, sumLines } from '@/lib/billing/revenue-mix';
+import { divisionGroups, groupLabel } from '@/lib/division-groups';
 import { SHAREPOINT_TOOLS, confirmSharePointPlan } from './sharepoint-tools';
 import { executeSavedView, pipelineViewJsonSchema } from '@/lib/views/spec';
 import { listViews, saveView } from '@/lib/views/store';
@@ -411,35 +426,136 @@ const comparePeriods: ToolDefinition = {
   },
 };
 
+/**
+ * The P&L for any period, laid out as QuickBooks prints it.
+ *
+ * Westport, December 2026: "when I use Finance Tab and ask it to calculate YTD
+ * #s it only shows November. I even tried to use the chat to ask it to fix it".
+ * This used to read one month only. It now totals any span of months — a year,
+ * year to date, a quarter, 2020 through 2025 — and at ARG Total sets every line
+ * against what QuickBooks prints on its own Profit and Loss for those months.
+ */
 const getPlStatement: ToolDefinition = {
   name: 'get_pl_statement',
   description:
-    'Get the full profit-and-loss for a division and month: revenue, COGS, gross profit, OpEx, net profit, and the two payroll memo lines. Use this instead of several get_kpi calls when the question is about overall performance.',
+    'The profit and loss for ANY period — one month, year to date, a quarter, a full year, several years — laid out as QuickBooks prints it: Total Income (revenue), COGS (with direct payroll memo), Gross Profit, Operating Expenses (with administrative payroll memo), Net Operating Income, Other Income, Other Expenses (depreciation, amortization, interest; with a D&A memo), Net Other Income and Net Income (net profit), with margins, a split by year when the period spans years, and at ARG Total a line-by-line tie-out to the totals QuickBooks itself prints. Use for "YTD revenue/profit", "full year 2023 P&L", "2020 SHRC revenue", "does 2025 match QuickBooks", or any question about overall performance over a period. Pass from/to as YYYY-MM; for year to date use January of the year through the latest closed month.',
   input_schema: {
     type: 'object',
-    properties: { division: DIVISION_ARG, month: MONTH_ARG },
+    properties: {
+      division: DIVISION_ARG,
+      from: { type: 'string', description: 'First month, YYYY-MM. Defaults to `month`, or the month on screen.' },
+      to: { type: 'string', description: 'Last month, YYYY-MM. Defaults to `from`.' },
+      month: { type: 'string', description: 'A single month, YYYY-MM (same as from = to).' },
+    },
   },
   async run(input, context) {
-    const month = normaliseMonth(input.month, context.session.period.month);
+    const onScreen = context.session.period.month;
+    const single = normaliseMonth(input.month, onScreen);
+    let from = normaliseMonth(input.from, single);
+    let to = normaliseMonth(input.to, input.from ? from : single);
+    if (to < from) [from, to] = [to, from];
+    const months = monthRange(from, to).slice(0, 120);
     const division = divisionOf(input.division, context);
-    const lines = ['revenue', 'payroll_direct', 'cogs', 'gross_profit', 'payroll_expense', 'opex', 'net_profit'];
+    const usd = (value: Decimal | number | null) =>
+      value === null ? '—' : formatNumber(typeof value === 'number' ? value : value.toNumber(), 'currency_precise');
 
-    const statement: Record<string, unknown> = {};
-    for (const id of lines) {
-      statement[id] = kpiPayload(context.session, id, division, month);
+    // One session per calendar year: a session's facts reach about fifteen
+    // months back from the month it is anchored on.
+    const years = [...new Set(months.map((m) => m.slice(0, 4)))];
+    type Totals = ReturnType<typeof sumPl>;
+    const byYear: Array<{ year: string; months: MonthKey[]; pl: Totals; missing: MonthKey[]; printed: ReturnType<typeof qboPrintedPl> | null }> = [];
+    for (const year of years) {
+      const yearMonths = months.filter((m) => m.startsWith(year));
+      const session = await sessionFor(context, yearMonths[yearMonths.length - 1]!);
+      const divisions = scopeFor(session, division);
+      const loaded = yearMonths.filter((m) => hasPl(session.bundle, m, divisions));
+      byYear.push({
+        year,
+        months: yearMonths,
+        pl: sumPlOverMonths(session.bundle, loaded, divisions),
+        missing: yearMonths.filter((m) => !loaded.includes(m)),
+        printed: division === CONSOLIDATED_CODE ? qboPrintedPl(session.bundle, loaded) : null,
+      });
+    }
+    const total = emptyPl();
+    for (const entry of byYear) for (const field of PL_FIELDS_ALL) total[field] = total[field].plus(entry.pl[field]);
+    const missing = byYear.flatMap((entry) => entry.missing);
+    if (missing.length === months.length) {
+      return {
+        result: {
+          available: false,
+          explanation: `No QuickBooks profit and loss is loaded for ${formatMonth(from)}${from === to ? '' : ` – ${formatMonth(to)}`}.`,
+        },
+      };
+    }
+
+    const statement = (pl: Totals) => {
+      const gp = pl.revenue.minus(pl.cogs);
+      const np = netProfitOf(pl);
+      const share = (value: Decimal) => (pl.revenue.isZero() ? '—' : formatNumber(value.div(pl.revenue).toNumber(), 'percent'));
+      return {
+        totalIncome_revenue: usd(pl.revenue),
+        costOfGoodsSold: usd(pl.cogs),
+        'of which direct payroll (memo)': usd(pl.payrollDirect),
+        grossProfit: usd(gp),
+        grossMargin: share(gp),
+        operatingExpenses: usd(pl.opex),
+        'of which administrative payroll (memo)': usd(pl.payrollExpense),
+        netOperatingIncome: usd(netOperatingIncomeOf(pl)),
+        otherIncome: usd(pl.otherIncome),
+        otherExpenses: usd(pl.otherExpense),
+        'of which depreciation & amortization (memo)': usd(pl.depreciationAmortization),
+        netOtherIncome: usd(netOtherIncomeOf(pl)),
+        netIncome_netProfit: usd(np),
+        netMargin: share(np),
+      };
+    };
+
+    // At ARG Total: against what QuickBooks prints, where every month carries it.
+    const printedMonths = byYear.reduce((n, entry) => n + (entry.printed?.monthsWithTotals ?? 0), 0);
+    const loadedCount = months.length - missing.length;
+    let tieOut: unknown = 'Division-level figures; QuickBooks prints its totals for the company, so the tie-out is at ARG Total.';
+    if (division === CONSOLIDATED_CODE) {
+      if (printedMonths === loadedCount) {
+        const sum = (field: keyof ReturnType<typeof qboPrintedPl>) =>
+          byYear.reduce((acc, entry) => acc.plus((entry.printed?.[field] as Decimal | null) ?? 0), new Decimal(0));
+        const rows: Array<[string, Decimal, Decimal]> = [
+          ['Total income', total.revenue, sum('totalIncome')],
+          ['Gross profit', total.revenue.minus(total.cogs), sum('grossProfit')],
+          ['Total expenses', total.opex, sum('totalExpenses')],
+          ['Net operating income', netOperatingIncomeOf(total), sum('netOperatingIncome')],
+          ['Total other income', total.otherIncome, sum('totalOtherIncome')],
+          ['Total other expenses', total.otherExpense, sum('totalOtherExpenses')],
+          ['Net income', netProfitOf(total), sum('netIncome')],
+        ];
+        tieOut = rows.map(([line, dashboard, quickbooks]) => ({
+          line,
+          dashboard: usd(dashboard),
+          quickbooksPrints: usd(quickbooks),
+          difference: usd(dashboard.minus(quickbooks)),
+          ties: dashboard.minus(quickbooks).abs().lessThanOrEqualTo(1),
+        }));
+      } else {
+        tieOut = `QuickBooks' printed totals are loaded for ${printedMonths} of these ${loadedCount} months; the rest load with the next pull, after which this compares line by line.`;
+      }
     }
 
     return {
       result: {
-        division,
-        period: formatMonth(month),
+        division: division === CONSOLIDATED_CODE ? 'ARG Total' : scopeLabel(context.session, division),
+        period: from === to ? formatMonth(from) : `${formatMonth(from)} – ${formatMonth(to)} (${months.length} months)`,
         basis: context.session.accountingBasis,
-        periodState: context.session.bundle.periodState.get(month)?.isClosed ? 'CLOSED' : 'OPEN',
-        lines: statement,
+        statement: statement(total),
+        ...(byYear.length > 1 ? { byYear: byYear.map((entry) => ({ year: entry.year, ...statement(entry.pl) })) } : {}),
+        monthsNotLoaded: missing.length ? missing.map((m) => m.slice(0, 7)) : undefined,
+        tiesToQuickBooks: tieOut,
+        layout:
+          'As QuickBooks prints its Profit and Loss: Income, COGS, Gross Profit, Expenses, Net Operating Income, Other Income, Other Expenses, Net Other Income, Net Income. Other income is not revenue and other expenses (depreciation, amortization, interest) are not operating expenses.',
         memoNote:
-          'payroll_direct is already inside cogs and payroll_expense is already inside opex. They are shown for visibility and must never be subtracted a second time.',
+          'The payroll and depreciation memo lines are already inside the line above them. They are shown for visibility and must never be subtracted a second time.',
       },
-      activity: `Read the P&L · ${division} · ${formatMonth(month)}`,
+      activity: `Read the P&L · ${division} · ${from === to ? formatMonth(from) : `${from.slice(0, 7)} to ${to.slice(0, 7)}`}`,
+      citations: [{ label: 'Net income', value: String(Math.round(netProfitOf(total).toNumber())), source: 'QBO' }],
     };
   },
 };
@@ -550,7 +666,7 @@ const explainFigure: ToolDefinition = {
     properties: {
       line: {
         type: 'string',
-        enum: ['revenue', 'cogs', 'gross_profit', 'opex', 'net_profit'],
+        enum: ['revenue', 'cogs', 'gross_profit', 'opex', 'net_operating_income', 'other_income', 'other_expense', 'net_profit'],
         description: 'The P&L line being asked about.',
       },
       division: DIVISION_ARG,
@@ -561,7 +677,15 @@ const explainFigure: ToolDefinition = {
     const { session } = context;
     const month = normaliseMonth(input.month, session.period.month);
     const division = divisionOf(input.division, context);
-    const line = String(input.line) as 'revenue' | 'cogs' | 'gross_profit' | 'opex' | 'net_profit';
+    const line = String(input.line) as
+      | 'revenue'
+      | 'cogs'
+      | 'gross_profit'
+      | 'opex'
+      | 'net_operating_income'
+      | 'other_income'
+      | 'other_expense'
+      | 'net_profit';
     const divisions = scopeFor(session, division);
     const { bundle } = session;
     const usd = (value: number) =>
@@ -585,7 +709,13 @@ const explainFigure: ToolDefinition = {
             ? pl.opex
             : line === 'gross_profit'
               ? pl.revenue.minus(pl.cogs)
-              : pl.revenue.minus(pl.cogs).minus(pl.opex);
+              : line === 'net_operating_income'
+                ? netOperatingIncomeOf(pl)
+                : line === 'other_income'
+                  ? pl.otherIncome
+                  : line === 'other_expense'
+                    ? pl.otherExpense
+                    : netProfitOf(pl);
 
     const total = pick(sumPl(bundle, month, divisions));
     // Classes outside the divisions are listed only when they hold something.
@@ -599,7 +729,17 @@ const explainFigure: ToolDefinition = {
       }));
 
     const accountLines =
-      line === 'revenue' ? ['revenue'] : line === 'cogs' ? ['cogs', 'payroll_direct'] : line === 'opex' ? ['opex', 'payroll_expense'] : [];
+      line === 'revenue'
+        ? ['revenue']
+        : line === 'cogs'
+          ? ['cogs', 'payroll_direct']
+          : line === 'opex'
+            ? ['opex', 'payroll_expense']
+            : line === 'other_income'
+              ? ['other_income']
+              : line === 'other_expense'
+                ? ['other_expense']
+                : [];
     const accounts = new Map<string, Decimal>();
     for (const code of divisions) {
       for (const detail of bundle.gl.get(key(month, code)) ?? []) {
@@ -617,7 +757,10 @@ const explainFigure: ToolDefinition = {
       cogs: 'Cost of goods sold',
       gross_profit: 'Gross profit',
       opex: 'Operating expenses',
-      net_profit: 'Net profit',
+      net_operating_income: 'Net operating income',
+      other_income: 'Other income',
+      other_expense: 'Other expenses',
+      net_profit: 'Net profit (net income)',
     }[line];
 
     return {
@@ -628,7 +771,9 @@ const explainFigure: ToolDefinition = {
           line === 'gross_profit'
             ? 'Revenue minus cost of goods sold.'
             : line === 'net_profit'
-              ? 'Gross profit minus operating expenses.'
+              ? 'Net operating income (gross profit minus operating expenses) plus other income minus other expenses — QuickBooks’ Net Income.'
+              : line === 'net_operating_income'
+                ? 'Gross profit minus operating expenses — QuickBooks’ Net Operating Income.'
               : `The sum of every ${lineName.toLowerCase()} account on the QuickBooks P&L, including sub-accounts and amounts posted directly to parent accounts.`,
         byDivision,
         accounts: [...accounts.entries()]
@@ -922,6 +1067,24 @@ const compareDivisions: ToolDefinition = {
                 .filter(({ result }) => result.value !== null && !result.value.isZero())
                 .map(({ other, result }) => ({ class: other.name, value: result.formatted }));
               return outside.length ? { inArgTotalButNotADivision: outside } : {};
+            })()
+          : {}),
+        // Groups Westport reports together (e.g. Process Service = TP + LITS):
+        // the sum of their divisions, for dollar metrics that add up.
+        ...(additive
+          ? (() => {
+              const values = new Map(session.visibleDivisions.map((code, i) => [code, rows[i]!.value]));
+              const groups = divisionGroups(session.bundle.config, session.visibleDivisions)
+                .filter((group) => group.divisions.every((code) => values.get(code) !== null && values.get(code) !== undefined))
+                .map((group) => {
+                  const sum = group.divisions.reduce((acc, code) => acc + (values.get(code) ?? 0), 0);
+                  return {
+                    group: groupLabel(group),
+                    value: money(sum),
+                    ...(totalValue ? { shareOfTotal: pct(sum / totalValue) } : {}),
+                  };
+                });
+              return groups.length ? { divisionGroups: groups } : {};
             })()
           : {}),
         argTotal: total ? (total.unavailable ? total.unavailable.detail : total.formatted) : 'Not visible to this user.',
@@ -1630,7 +1793,7 @@ const getLeadershipReview: ToolDefinition = {
 const getRevenueMix: ToolDefinition = {
   name: 'get_revenue_mix',
   description:
-    'The revenue picture by business line (QuickBooks classes grouped into ARG divisions such as SHRC, LITS, Claims), for any months, in three parts: EXISTING BASE (existing customers up to what they billed in the same months last year), GROWTH FROM EXISTING customers (above last year, including an existing customer starting in a new line = cross-sell) and NEW LOGOS = true net new (customers that never billed ARG in any line before the period). Plus a bridge from the same months last year (lost customers, existing billing less), the new-logo customers with their first-ever billing month, and the existing customers growing or declining most. A customer is a QuickBooks account number: renamed or duplicate records under one number (e.g. 9663 Centrica / SmartWatt) count as one. From QuickBooks Income by Customer, accrual basis. Use for "existing vs new revenue", "how much of SHRC revenue is new business", "growth from existing clients", "net new by division for the 2027 budget", and whether a given customer is new or existing.',
+    'The revenue picture by business line (QuickBooks classes grouped into ARG divisions such as SHRC, LITS, Claims, plus groups such as Process Service = TP + LITS), for any months, in three parts that add up to revenue: EXISTING REVENUE (base) = what customers who had billed ARG before the period billed in the same calendar months last year; EXISTING GROWTH = what they bill now minus that base, NET (billing more, minus billing less, minus lost) — can be negative; NEW LOGOS = true net new, customers that never billed ARG in any line before the period. Also the gross detail (billing more / billing less / lost / cross-sell), month by month, the new-logo customers with their first-ever billing month, the customers growing and declining most, and a per-customer lookup. A customer is a QuickBooks account number: renamed or duplicate records under one number (e.g. 9663 Centrica / SmartWatt) count as one. Calendar-month comparisons, never rolling 12 months. From QuickBooks Income by Customer, accrual basis. Use for "existing vs new revenue", "how much of SHRC revenue is new business", "growth from existing clients", "net new by division for the 2027 budget", whether a given customer is new or existing, and for the customer list behind any of these. The page has a Customer spreadsheet download with every customer.',
   input_schema: {
     type: 'object',
     additionalProperties: false,
@@ -1671,15 +1834,20 @@ const getRevenueMix: ToolDefinition = {
       businessLine: row.label,
       quickBooksClasses: row.classes,
       sameMonthsLastYear: money(row.priorYearTotal),
-      revenue: money(row.total),
-      existingBase: money(row.existingBase),
-      growthFromExisting: money(row.existingGrowth),
-      ofWhichCrossSellNewToThisLine: row.key === 'ARG_TOTAL' ? null : money(row.crossSell),
+      existingRevenueBase: money(row.existingBase),
+      existingGrowthNet: money(row.existingGrowth),
       newLogos: money(row.netNew),
+      revenue: money(row.total),
       newLogoShare: row.total ? `${Math.round((row.netNew / row.total) * 100)}%` : null,
-      existingBillingLess: money(-row.existingDecline),
-      lostCustomersRevenue: money(-row.lostRevenue),
-      customers: { existing: row.existingCustomers, newLogos: row.newCustomers, lost: row.lostCustomers },
+      growthDetail: {
+        billingMore: money(row.existingIncrease),
+        billingLess: money(-row.existingDecline),
+        lost: money(-row.lostRevenue),
+        ofWhichCrossSellNewToThisLine: row.key === 'ARG_TOTAL' || row.key.startsWith('GROUP:') ? null : money(row.crossSell),
+      },
+      customers: Number.isNaN(row.existingCustomers)
+        ? 'not added across lines (a customer can bill in both)'
+        : { existing: row.existingCustomers, newLogos: row.newCustomers, lost: row.lostCustomers },
     });
     const customer = (c: (typeof mix.topNew)[number]) => ({
       customer: c.name,
@@ -1694,10 +1862,19 @@ const getRevenueMix: ToolDefinition = {
         customerHistoryFrom: mix.historyFrom,
         monthsOfHistoryBeforePeriod: mix.monthsOfHistory,
         rule:
-          'Customer = QuickBooks account number (records sharing a number count once; jobs count as parent). New logo = no income in ANY business line in any loaded month before the period (history from customerHistoryFrom). Existing base = existing customer revenue up to its same-months-last-year amount in that line; growth = above it. Same months last year − billing less − lost + growth + new logos = revenue. ARG Total nets each customer across lines.',
+          'Customer = QuickBooks account number (records sharing a number count once; jobs count as parent). New logo = no income in ANY business line in any loaded month before the period (history from customerHistoryFrom). Existing revenue (base) = existing customers\' revenue in the same calendar months last year; existing growth = their revenue now minus that base (net: billing more − billing less − lost). Existing revenue + existing growth + new logos = revenue, for every line and month. ARG Total nets each customer across lines.',
         total: line(mix.total),
         byBusinessLine: mix.lines.map(line),
-        byMonth: mix.byMonth.map((point) => ({ month: point.month.slice(0, 7), existing: money(point.existing), newLogos: money(point.netNew) })),
+        groups: divisionGroups(context.session.bundle.config, mix.lines.map((l) => l.key)).map((group) =>
+          line(sumLines(`GROUP:${group.name}`, groupLabel(group), mix.lines.filter((l) => group.divisions.includes(l.key)))),
+        ),
+        byMonth: mix.byMonth.map((point) => ({
+          month: point.month.slice(0, 7),
+          existingRevenueBase: money(point.base),
+          existingGrowth: money(point.growth),
+          newLogos: money(point.netNew),
+          revenue: money(point.total),
+        })),
         largestNewLogos: mix.topNew.map((c) => ({ ...customer(c), firstEverBilled: c.firstMonth })),
         existingGrowingMost: mix.topGrowth.map((c) => ({ ...customer(c), sameMonthsLastYear: money(c.priorYear) })),
         existingDecliningOrLost: mix.topDecline.map((c) => ({ ...customer(c), sameMonthsLastYear: money(c.priorYear), lost: c.kind === 'lost' })),
@@ -1948,8 +2125,38 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   getLoadHistory,
 ];
 
-export function toolByName(name: string): ToolDefinition | undefined {
-  return AGENT_TOOLS.find((tool) => tool.name === name);
+/**
+ * Tools that read QuickBooks figures. Never offered to — and never run for — a
+ * person without financial access (lib/auth/pages.ts), whatever they ask. Their
+ * semantic session holds no QuickBooks facts either, so the KPI tools that stay
+ * read those KPIs as unavailable rather than inventing them.
+ */
+const FINANCIAL_TOOLS = new Set([
+  'get_pl_statement',
+  'get_finance_overview',
+  'explain_figure',
+  'get_variance_drivers',
+  'get_recon_status',
+  'get_account_billing',
+  'get_revenue_mix',
+  'list_sharepoint_documents',
+  'read_sharepoint_document',
+  'propose_sharepoint_plan_load',
+  'plan_extraction',
+  'get_load_history',
+  'get_data_provenance',
+]);
+
+/** The tools this person may use. */
+export function toolsFor(user: Pick<SessionUser, 'canViewFinancials'>): ToolDefinition[] {
+  return seesFinancials(user) ? AGENT_TOOLS : AGENT_TOOLS.filter((tool) => !FINANCIAL_TOOLS.has(tool.name));
+}
+
+export function toolByName(
+  name: string,
+  user?: Pick<SessionUser, 'canViewFinancials'>,
+): ToolDefinition | undefined {
+  return (user ? toolsFor(user) : AGENT_TOOLS).find((tool) => tool.name === name);
 }
 
 /**

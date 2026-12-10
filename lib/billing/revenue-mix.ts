@@ -26,14 +26,18 @@ import { accountNumberOf } from '@/lib/billing/accounts';
  *   - NEW LOGO (true net new): the customer had no income in ANY business line
  *     in any loaded month before the period. All its period revenue is new logo.
  *   - Every other customer is EXISTING. Per business line, against the same
- *     months a year earlier:
- *       existing base = what it billed, up to last year's amount;
- *       growth        = what it billed above last year's amount — including an
- *                       existing customer starting in a new line (cross-sell);
- *       decline       = how far it fell short of last year's amount;
- *       lost          = last year's amount from existing customers with no
- *                       revenue in the period.
- *   - So: same months last year − lost − decline + growth + new logo = period.
+ *     calendar months a year earlier (calendar-year comparisons, never a rolling
+ *     12 months — Chris, 3 December 2026):
+ *       existing revenue (base) = what existing customers billed in the same
+ *                                 months last year;
+ *       existing growth         = what they bill now less that — NET: customers
+ *                                 billing more, less customers billing less or
+ *                                 nothing (lost). Can be negative.
+ *   - So: existing base + existing growth + new logos = the period's revenue,
+ *     in total, by business line and month by month.
+ *   - The growth is also shown gross (increase, decrease, lost), so the net is
+ *     never a mystery. It used to be shown gross only, which read as $752K of
+ *     growth for SHRC through November 2026 when the net was about $364K.
  * Accrual basis, from QuickBooks' Income by Customer report, which ties to the
  * P&L's income.
  */
@@ -44,19 +48,21 @@ export interface MixLine {
   /** The QuickBooks class names that make it up. */
   classes: string[];
   total: number;
-  /** Existing customers' revenue: base + growth. */
+  /** Existing customers' revenue this period: base + growth. */
   existing: number;
   /** New-logo revenue: customers with no income before the period. */
   netNew: number;
-  /** Existing customers' revenue up to their same-months-last-year amount. */
+  /** Existing customers' revenue in the same months last year. */
   existingBase: number;
-  /** Existing customers' revenue above last year's amount (cross-sell included). */
+  /** Existing customers' revenue now less the base: NET growth, can be negative. */
   existingGrowth: number;
-  /** Of the growth: existing customers new to this business line. */
+  /** Gross: existing customers billing more than last year, the increase. */
+  existingIncrease: number;
+  /** Of the increase: existing customers new to this business line (cross-sell). */
   crossSell: number;
-  /** Existing customers billing less than last year: the shortfall. */
+  /** Gross: existing customers billing less than last year (still billing), the shortfall. */
   existingDecline: number;
-  /** Last year's revenue from existing customers with none in the period. */
+  /** Gross: last year's revenue from existing customers with none in the period. */
   lostRevenue: number;
   /** Every customer's revenue in the same months a year earlier. */
   priorYearTotal: number;
@@ -73,11 +79,17 @@ export interface MixCustomer {
   /** Other QuickBooks records under the same account number. */
   alsoIncludes: string[];
   line: string;
+  /** The business line's key (division code, OTHER, NO_CLASS). */
+  lineKey: string;
   revenue: number;
   priorYear: number;
   kind: 'existing' | 'new' | 'lost';
   /** The first month the customer billed anything, in any business line. */
   firstMonth: string;
+  /** The first month it billed in this business line. */
+  firstMonthInLine: string;
+  /** Revenue by month of the period, YYYY-MM → amount. */
+  byMonth: Record<string, number>;
 }
 
 export interface RevenueMix {
@@ -88,7 +100,8 @@ export interface RevenueMix {
   monthsOfHistory: number;
   lines: MixLine[];
   total: MixLine;
-  byMonth: Array<{ month: string; existing: number; netNew: number }>;
+  /** Month by month: base + growth + new logos = revenue. */
+  byMonth: Array<{ month: string; existing: number; netNew: number; base: number; growth: number; total: number }>;
   topNew: MixCustomer[];
   topGrowth: MixCustomer[];
   topDecline: MixCustomer[];
@@ -262,13 +275,7 @@ export async function loadRevenueMix(
       line.priorYearTotal += priorYear;
       const existing = existingCustomer.has(customer);
       let kind: MixCustomer['kind'];
-      if (!has) {
-        // Billed in the same months last year, nothing in the period.
-        line.lostRevenue += priorYear;
-        line.lostCustomers += 1;
-        line.existingPriorYear += priorYear;
-        kind = 'lost';
-      } else if (!existing) {
+      if (!existing) {
         line.total += value;
         line.netNew += value;
         line.newCustomers += 1;
@@ -276,26 +283,43 @@ export async function loadRevenueMix(
       } else {
         line.total += value;
         line.existing += value;
-        line.existingCustomers += 1;
+        line.existingBase += priorYear;
         line.existingPriorYear += priorYear;
-        line.existingBase += Math.min(value, priorYear);
-        const growth = Math.max(value - priorYear, 0);
-        line.existingGrowth += growth;
-        if (growth > 0 && !earnedBefore(series)) line.crossSell += growth;
-        line.existingDecline += Math.max(priorYear - value, 0);
-        kind = 'existing';
+        line.existingGrowth += value - priorYear;
+        if (!has) {
+          // Billed in the same months last year, nothing in the period.
+          line.lostRevenue += priorYear;
+          line.lostCustomers += 1;
+          kind = 'lost';
+        } else {
+          line.existingCustomers += 1;
+          const up = Math.max(value - priorYear, 0);
+          line.existingIncrease += up;
+          if (up > 0 && !earnedBefore(series)) line.crossSell += up;
+          line.existingDecline += Math.max(priorYear - value, 0);
+          kind = 'existing';
+        }
       }
       if (record) {
         const { name, alsoIncludes } = nameOf(customer);
+        const inLine = [...series.entries()].filter(([, v]) => v.gt(0)).map(([m]) => m).sort()[0] ?? first;
+        const byMonthOf: Record<string, number> = {};
+        for (const month of months) {
+          const amount = series.get(month);
+          if (amount && !amount.isZero()) byMonthOf[month.slice(0, 7)] = amount.toNumber();
+        }
         customerRows.push({
           customerId: customer,
           name,
           alsoIncludes,
           line: label,
+          lineKey: key,
           revenue: has ? value : 0,
           priorYear,
           kind,
           firstMonth: (firstBilled.get(customer) ?? first).slice(0, 7),
+          firstMonthInLine: inLine.slice(0, 7),
+          byMonth: byMonthOf,
         });
       }
     }
@@ -322,16 +346,21 @@ export async function loadRevenueMix(
 
   // Month by month, at the level shown.
   const scopeMap = wantDivision ? (revenue.get(wantDivision) ?? new Map()) : customersOverall;
+  // Month against the same month last year, so the three parts add up to the
+  // month's revenue and the months add up to the period.
   const byMonth = months.map((month) => {
+    const lastYear = shiftYear(month, -1);
     let existing = 0;
     let netNew = 0;
+    let base = 0;
     for (const [customer, series] of scopeMap) {
       const value = series.get(month)?.toNumber() ?? 0;
-      if (Math.abs(value) < 0.005) continue;
-      if (existingCustomer.has(customer)) existing += value;
-      else netNew += value;
+      if (existingCustomer.has(customer)) {
+        existing += value;
+        base += series.get(lastYear)?.toNumber() ?? 0;
+      } else netNew += value;
     }
-    return { month, existing, netNew };
+    return { month, existing, netNew, base, growth: existing - base, total: existing + netNew };
   });
 
   const monthsOfHistory = historyFrom
@@ -359,6 +388,33 @@ export async function loadRevenueMix(
   };
 }
 
+/** Business lines added together — a group of divisions (e.g. Process Service = TP + LITS). */
+export function sumLines(key: string, label: string, lines: MixLine[]): MixLine {
+  const out = blank(key, label);
+  const fields: Array<keyof MixLine> = [
+    'total',
+    'existing',
+    'netNew',
+    'existingBase',
+    'existingGrowth',
+    'existingIncrease',
+    'crossSell',
+    'existingDecline',
+    'lostRevenue',
+    'priorYearTotal',
+    'existingPriorYear',
+  ];
+  for (const line of lines) {
+    for (const field of fields) (out[field] as number) += line[field] as number;
+    out.classes.push(...line.classes);
+  }
+  // A customer can bill in both lines, so customer counts are not added.
+  out.existingCustomers = Number.NaN;
+  out.newCustomers = Number.NaN;
+  out.lostCustomers = Number.NaN;
+  return out;
+}
+
 function blank(key: string, label: string): MixLine {
   return {
     key,
@@ -369,6 +425,7 @@ function blank(key: string, label: string): MixLine {
     netNew: 0,
     existingBase: 0,
     existingGrowth: 0,
+    existingIncrease: 0,
     crossSell: 0,
     existingDecline: 0,
     lostRevenue: 0,

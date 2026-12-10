@@ -1,3 +1,6 @@
+import { DivisionGroupsEditor } from '@/components/admin/division-groups';
+import { DEFAULT_DIVISION_GROUPS, DIVISION_GROUPS_KEY, parseDivisionGroups } from '@/lib/division-groups';
+import { homePath, seesFinancials, userPages } from '@/lib/auth/pages';
 import type { Metadata } from 'next';
 import { desc, eq, sql } from 'drizzle-orm';
 import { redirect } from 'next/navigation';
@@ -68,6 +71,9 @@ export default async function AdminPage({
 
   const user = await getSessionUser();
   if (!user) redirect('/login');
+  // Admin shows QuickBooks data health, budgets and connections: closed to
+  // anyone without financial access, who is sent to their own dashboard.
+  if (!seesFinancials(user)) redirect(homePath(userPages(user)));
 
   const db = await getDb();
   const seedRuns = await seedLoadRunIds(db);
@@ -241,6 +247,8 @@ export default async function AdminPage({
     role: row.role as string,
     canViewConsolidated: row.canViewConsolidated,
     divisions: accessRows.filter((a) => a.userId === row.id).map((a) => a.divisionCode),
+    pageAccess: row.pageAccess ?? null,
+    canViewFinancials: row.canViewFinancials ?? null,
     isActive: row.isActive,
     lastLoginAt: row.lastLoginAt?.toISOString() ?? null,
   }));
@@ -495,6 +503,19 @@ export default async function AdminPage({
             divisions={divisionRows.map((division) => ({ divisionCode: division.divisionCode, divisionName: division.divisionName }))}
             canEdit={can(user, 'EDIT_MAPPINGS')}
           />
+          {(() => {
+            const saved = parseDivisionGroups(config.find((row) => row.key === DIVISION_GROUPS_KEY)?.value ?? null);
+            return (
+              <DivisionGroupsEditor
+                groups={saved ?? DEFAULT_DIVISION_GROUPS}
+                isDefault={!saved}
+                divisions={divisionRows
+                  .filter((division) => division.divisionCode !== 'ARG_TOTAL')
+                  .map((division) => ({ divisionCode: division.divisionCode, divisionName: division.divisionName }))}
+                canEdit={can(user, 'EDIT_MAPPINGS')}
+              />
+            );
+          })()}
         </div>
       ) : null}
 

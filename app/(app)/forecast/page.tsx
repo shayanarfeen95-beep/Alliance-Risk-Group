@@ -1,3 +1,4 @@
+import { requirePage } from '@/lib/auth/access';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import Decimal from 'decimal.js';
@@ -27,6 +28,7 @@ export default async function ForecastPage({
 }: {
   searchParams: Promise<SearchParams>;
 }) {
+  await requirePage('forecast');
   const context = await loadDashboardContext(await searchParams);
   const { session, user } = context;
   const { period } = session;

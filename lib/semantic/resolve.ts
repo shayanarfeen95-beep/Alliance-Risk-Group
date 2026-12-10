@@ -14,6 +14,7 @@
 import { formatValue } from '@/lib/money';
 import { canSeeConsolidated, scopeDivisions, ScopeError } from '@/lib/auth/scope';
 import type { SessionUser } from '@/lib/auth/session';
+import { seesFinancials } from '@/lib/auth/pages';
 import type { Database } from '@/lib/db/client';
 import { isOtherClassCode, loadFactBundle, type FactBundle } from './facts';
 import { buildPeriodContext, type MonthKey, type PeriodContext } from './periods';
@@ -62,6 +63,12 @@ export async function openSemanticSession(
   const allDivisions = await listActiveDivisions(db);
   const visible = scopeDivisions(user, allDivisions);
   const bundle = await loadFactBundle(db, period, visible);
+  // Without financial access no QuickBooks figure reaches the session: every
+  // KPI, dashboard and assistant tool built on it reads as unavailable instead
+  // (Westport, December 2026 — sales users "without seeing QuickBooks
+  // financial data"). Stripped here, where entitlements are applied, so no
+  // page or tool can forget to.
+  if (!seesFinancials(user)) withoutFinancials(bundle);
   const visibleDivisions = bundle.divisions.map((d) => d.divisionCode);
   const consolidatedAvailable = canSeeConsolidated(user, allDivisions);
 
@@ -78,6 +85,22 @@ export async function openSemanticSession(
     lastRefreshedAt: bundle.lastRefreshedAt,
     accountingBasis: bundle.config.get('ACCOUNTING_BASIS')?.value ?? 'accrual',
   };
+}
+
+/** Empties every QuickBooks-derived part of a bundle, in place. */
+export function withoutFinancials(bundle: FactBundle): void {
+  bundle.pl = new Map();
+  bundle.bs = new Map();
+  bundle.agingBuckets = new Map();
+  bundle.budget = new Map();
+  bundle.headcount = new Map();
+  bundle.marketingSpend = new Map();
+  bundle.salesAndMarketingSpend = new Map();
+  bundle.gl = new Map();
+  bundle.company = new Map();
+  bundle.companyLoadedAt = new Map();
+  bundle.otherClasses = [];
+  bundle.scenarios = new Map();
 }
 
 async function listActiveDivisions(db: Database): Promise<string[]> {

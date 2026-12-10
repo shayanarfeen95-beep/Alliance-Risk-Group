@@ -37,15 +37,29 @@ const ZERO = new Decimal(0);
 /**
  * §4.2 derived measures. Computed, never stored.
  *
- *   gross_profit = revenue − cogs      // payroll_direct is NOT subtracted
- *   net_profit   = gross_profit − opex // payroll_expense is NOT subtracted
+ *   gross_profit         = revenue − cogs      // payroll_direct is NOT subtracted
+ *   net_operating_income = gross_profit − opex // payroll_expense is NOT subtracted
+ *   net_profit           = net_operating_income + other_income − other_expense
+ *                          — QuickBooks' Net Income
  */
 function grossProfitOf(pl: { revenue: Decimal; cogs: Decimal }): Decimal {
   return pl.revenue.minus(pl.cogs);
 }
 
-function netProfitOf(pl: { revenue: Decimal; cogs: Decimal; opex: Decimal }): Decimal {
+function netOperatingIncomeOf(pl: { revenue: Decimal; cogs: Decimal; opex: Decimal }): Decimal {
   return grossProfitOf(pl).minus(pl.opex);
+}
+
+function netProfitOf(pl: {
+  revenue: Decimal;
+  cogs: Decimal;
+  opex: Decimal;
+  otherIncome?: Decimal;
+  otherExpense?: Decimal;
+}): Decimal {
+  return netOperatingIncomeOf(pl)
+    .plus(pl.otherIncome ?? ZERO)
+    .minus(pl.otherExpense ?? ZERO);
 }
 
 /**
@@ -281,11 +295,48 @@ const BASE_MEASURES: BaseSpec[] = [
     pick: (pl) => pl.opex,
   },
   {
+    id: 'net_operating_income',
+    workbookLabel: 'Net Operating Income',
+    name: 'Net Operating Income',
+    definition: 'Gross profit less operating expenses — QuickBooks’ Net Operating Income, before other income and other expenses.',
+    formula: 'gross_profit − opex',
+    higherIsBetter: true,
+    pick: (pl) => netOperatingIncomeOf(pl),
+  },
+  {
+    id: 'other_income',
+    workbookLabel: 'Other Income',
+    name: 'Other Income',
+    definition: 'QuickBooks’ Other Income section (e.g. interest income), below net operating income. Not revenue.',
+    formula: 'QBO total other income',
+    higherIsBetter: true,
+    pick: (pl) => pl.otherIncome,
+  },
+  {
+    id: 'other_expense',
+    workbookLabel: 'Other Expenses',
+    name: 'Other Expenses',
+    definition: 'QuickBooks’ Other Expenses section — depreciation, amortization, interest — below net operating income. Not operating expense.',
+    formula: 'QBO total other expenses',
+    higherIsBetter: false,
+    pick: (pl) => pl.otherExpense,
+  },
+  {
+    id: 'depreciation_amortization',
+    workbookLabel: 'Depreciation & Amortization',
+    name: 'Depreciation & Amortization (memo)',
+    definition: 'Depreciation and amortization accounts, wherever QuickBooks lists them. A MEMO line: already inside other expenses (or operating expenses) and never subtracted again.',
+    formula: 'Sum of accounts named depreciation or amortization',
+    higherIsBetter: false,
+    pick: (pl) => pl.depreciationAmortization,
+    notes: 'MEMO ONLY.',
+  },
+  {
     id: 'net_profit',
     workbookLabel: 'NOI %',
     name: 'Net Profit',
-    definition: 'Gross profit less operating expense.',
-    formula: 'gross_profit − opex',
+    definition: 'QuickBooks’ Net Income: net operating income plus other income less other expenses.',
+    formula: 'gross_profit − opex + other_income − other_expense',
     higherIsBetter: true,
     pick: (pl) => netProfitOf(pl),
   },
@@ -315,6 +366,8 @@ const baseDefinitions: KpiDefinition[] = BASE_MEASURES.map((spec) => ({
         money('Revenue', pl.revenue, 'QBO', period.month),
         money('COGS', pl.cogs, 'QBO', period.month),
         money('OpEx', pl.opex, 'QBO', period.month),
+        ...(pl.otherIncome.isZero() ? [] : [money('Other income', pl.otherIncome, 'QBO', period.month)]),
+        ...(pl.otherExpense.isZero() ? [] : [money('Other expenses', pl.otherExpense, 'QBO', period.month)]),
       ],
     };
   },

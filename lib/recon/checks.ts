@@ -137,6 +137,8 @@ export async function checkPlTiesToTrialBalance(
       // counting starts.
       ['payroll (direct, memo)', d(pl.payrollDirect), rolled.payrollDirect],
       ['payroll (expense, memo)', d(pl.payrollExpense), rolled.payrollExpense],
+      ['other income', d(pl.otherIncome), rolled.otherIncome],
+      ['other expenses', d(pl.otherExpense), rolled.otherExpense],
     ];
 
     for (const [label, summarised, fromAccounts] of comparisons) {
@@ -519,25 +521,54 @@ export async function checkPlTiesToQuickBooks(
     .from(t.factPlActual)
     .where(windowFilter(t.factPlActual.periodMonth, options));
 
-  const divisionTotals = new Map<string, Record<'revenue' | 'cogs' | 'opex', Decimal>>();
+  type Line = 'revenue' | 'cogs' | 'opex' | 'other_income' | 'other_expense' | 'qbo_net_income';
+  const divisionTotals = new Map<string, Record<Line, Decimal>>();
   for (const row of plRows) {
     const totals = divisionTotals.get(row.periodMonth) ?? {
       revenue: new Decimal(0),
       cogs: new Decimal(0),
       opex: new Decimal(0),
+      other_income: new Decimal(0),
+      other_expense: new Decimal(0),
+      qbo_net_income: new Decimal(0),
     };
     totals.revenue = totals.revenue.plus(d(row.revenue));
     totals.cogs = totals.cogs.plus(d(row.cogs));
     totals.opex = totals.opex.plus(d(row.opex));
+    totals.other_income = totals.other_income.plus(d(row.otherIncome));
+    totals.other_expense = totals.other_expense.plus(d(row.otherExpense));
+    // Net income as the dashboard computes it — set against the Net Income
+    // QuickBooks itself prints, so a line filed in the wrong place shows.
+    totals.qbo_net_income = totals.qbo_net_income
+      .plus(d(row.revenue))
+      .minus(d(row.cogs))
+      .minus(d(row.opex))
+      .plus(d(row.otherIncome))
+      .minus(d(row.otherExpense));
     divisionTotals.set(row.periodMonth, totals);
   }
+  // The same, for what sits on classes that are not a division.
+  for (const [, lines] of unassigned) {
+    const z = (key: string) => lines.get(key) ?? new Decimal(0);
+    lines.set(
+      'qbo_net_income',
+      z('revenue').minus(z('cogs')).minus(z('opex')).plus(z('other_income')).minus(z('other_expense')),
+    );
+  }
 
-  const labels = { revenue: 'Revenue', cogs: 'COGS', opex: 'Operating expense' } as const;
+  const labels: Record<Line, string> = {
+    revenue: 'Revenue',
+    cogs: 'COGS',
+    opex: 'Operating expense',
+    other_income: 'Other income',
+    other_expense: 'Other expenses',
+    qbo_net_income: 'Net income',
+  };
   const findings: ReconFinding[] = [];
 
   for (const row of companyRows) {
     if (!(row.line in labels)) continue;
-    const line = row.line as keyof typeof labels;
+    const line = row.line as Line;
     const quickbooks = d(row.amount);
     const divisions = divisionTotals.get(row.periodMonth)?.[line] ?? new Decimal(0);
     const month = row.periodMonth.slice(0, 7);

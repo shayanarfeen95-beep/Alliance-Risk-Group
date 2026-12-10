@@ -1,3 +1,4 @@
+import { deniesFinancials } from '@/lib/auth/access';
 import { getSessionUser } from '@/lib/auth/session';
 import { getDb } from '@/lib/db/client';
 import * as t from '@/lib/db/schema';
@@ -20,6 +21,8 @@ export async function GET(request: Request) {
   if (!user) {
     return new Response('Your session has expired.', { status: 401 });
   }
+  const denied = deniesFinancials(user);
+  if (denied) return denied;
 
   const requested = new URL(request.url).searchParams.get('month');
   const month = /^\d{4}-\d{2}$/.test(requested ?? '')

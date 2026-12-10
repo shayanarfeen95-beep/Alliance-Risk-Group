@@ -236,7 +236,7 @@ describe('the Finance page at ARG Total', () => {
     const model = loadFinance(session, CONSOLIDATED_CODE, {});
 
     expect(model.tieOut?.allTie).toBe(true);
-    const revenue = model.tieOut!.rows.find((row) => row.label === 'Revenue')!;
+    const revenue = model.tieOut!.rows.find((row) => /revenue/i.test(row.label))!;
     expect(money(revenue.divisions)).toBe('533674.14');
     expect(money(revenue.otherClasses)).toBe('-1.76');
     expect(money(revenue.argTotal)).toBe('533672.38');
@@ -254,7 +254,8 @@ describe('the Finance page at ARG Total', () => {
     expect(classes.every((row) => row.budgetAttainment === null && row.netMargin === null)).toBe(true);
 
     const total = rows.find((row) => row.isTotal)!;
-    const parts = rows.filter((row) => !row.isTotal);
+    // Group rows (e.g. Process Service = TP + LITS) total divisions already listed.
+    const parts = rows.filter((row) => !row.isTotal && !row.isGroup);
     const sum = (pick: (row: (typeof rows)[number]) => number | null) =>
       parts.reduce((acc, row) => acc.plus(pick(row) ?? 0), new Decimal(0)).toFixed(2);
 

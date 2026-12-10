@@ -19,12 +19,28 @@
 import Decimal from 'decimal.js';
 import { d } from '@/lib/money';
 
-export type ReportingLine = 'revenue' | 'payroll_direct' | 'cogs' | 'payroll_expense' | 'opex';
+export type ReportingLine =
+  | 'revenue'
+  | 'payroll_direct'
+  | 'cogs'
+  | 'payroll_expense'
+  | 'opex'
+  | 'other_income'
+  | 'other_expense';
 
 export interface GlRow {
   accountId: string;
   reportingLine: ReportingLine;
   amount: string | number | Decimal;
+  /** A depreciation or amortization account: shown on its memo row too. */
+  isDepreciation?: boolean;
+}
+
+const DEPRECIATION = /\b(depreciation|amortization|amortisation)\b/i;
+
+/** Depreciation and amortization accounts, by their name or their parent's. */
+export function isDepreciationAccount(name: string, ancestors: string[] = []): boolean {
+  return DEPRECIATION.test(name) || ancestors.some((parent) => DEPRECIATION.test(parent));
 }
 
 export interface PlLines {
@@ -37,6 +53,12 @@ export interface PlLines {
   payrollExpense: Decimal;
   /** Inclusive of payrollExpense. */
   opex: Decimal;
+  /** QuickBooks' Other Income section — below net operating income. */
+  otherIncome: Decimal;
+  /** QuickBooks' Other Expenses section — below net operating income. */
+  otherExpense: Decimal;
+  /** MEMO. Depreciation and amortization, already inside opex or otherExpense. */
+  depreciationAmortization: Decimal;
 }
 
 export function rollUpGl(rows: GlRow[]): PlLines {
@@ -45,9 +67,15 @@ export function rollUpGl(rows: GlRow[]): PlLines {
   let cogsExPayroll = new Decimal(0);
   let payrollExpense = new Decimal(0);
   let opexExPayroll = new Decimal(0);
+  let otherIncome = new Decimal(0);
+  let otherExpense = new Decimal(0);
+  let depreciationAmortization = new Decimal(0);
 
   for (const row of rows) {
     const amount = d(row.amount);
+    if (row.isDepreciation && row.reportingLine !== 'revenue' && row.reportingLine !== 'other_income') {
+      depreciationAmortization = depreciationAmortization.plus(amount);
+    }
     switch (row.reportingLine) {
       case 'revenue':
         revenue = revenue.plus(amount);
@@ -64,6 +92,12 @@ export function rollUpGl(rows: GlRow[]): PlLines {
       case 'opex':
         opexExPayroll = opexExPayroll.plus(amount);
         break;
+      case 'other_income':
+        otherIncome = otherIncome.plus(amount);
+        break;
+      case 'other_expense':
+        otherExpense = otherExpense.plus(amount);
+        break;
     }
   }
 
@@ -75,14 +109,19 @@ export function rollUpGl(rows: GlRow[]): PlLines {
     cogs: cogsExPayroll.plus(payrollDirect),
     payrollExpense,
     opex: opexExPayroll.plus(payrollExpense),
+    otherIncome,
+    otherExpense,
+    depreciationAmortization,
   };
 }
 
 /**
  * The derived measures, §4.2. Computed, never stored.
  *
- *   gross_profit = revenue − cogs     (payroll_direct is NOT subtracted)
- *   net_profit   = gross_profit − opex (payroll_expense is NOT subtracted)
+ *   gross_profit         = revenue − cogs     (payroll_direct is NOT subtracted)
+ *   net_operating_income = gross_profit − opex (payroll_expense is NOT subtracted)
+ *   net_other_income     = other_income − other_expense
+ *   net_profit           = net_operating_income + net_other_income — QuickBooks' Net Income
  *
  * If you find yourself wanting to subtract a payroll figure here, re-read §4.2
  * and check SHRC's gross profit against $71,451.
@@ -91,6 +130,16 @@ export function grossProfit(lines: Pick<PlLines, 'revenue' | 'cogs'>): Decimal {
   return lines.revenue.minus(lines.cogs);
 }
 
-export function netProfit(lines: Pick<PlLines, 'revenue' | 'cogs' | 'opex'>): Decimal {
+export function netOperatingIncome(lines: Pick<PlLines, 'revenue' | 'cogs' | 'opex'>): Decimal {
   return grossProfit(lines).minus(lines.opex);
+}
+
+export function netOtherIncome(lines: Partial<Pick<PlLines, 'otherIncome' | 'otherExpense'>>): Decimal {
+  return (lines.otherIncome ?? new Decimal(0)).minus(lines.otherExpense ?? new Decimal(0));
+}
+
+export function netProfit(
+  lines: Pick<PlLines, 'revenue' | 'cogs' | 'opex'> & Partial<Pick<PlLines, 'otherIncome' | 'otherExpense'>>,
+): Decimal {
+  return netOperatingIncome(lines).plus(netOtherIncome(lines));
 }

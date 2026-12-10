@@ -1,3 +1,4 @@
+import { requirePage } from '@/lib/auth/access';
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
 import { CircleAlert, CircleCheck, Download, Info } from 'lucide-react';
@@ -25,6 +26,7 @@ export default async function FinancePage({
 }: {
   searchParams: Promise<SearchParams>;
 }) {
+  await requirePage('finance');
   const context = await loadDashboardContext(await searchParams);
   const { session, divisionCode, range } = context;
   const colors = buildDivisionColorMap(session.bundle.divisions);
@@ -135,8 +137,9 @@ export default async function FinancePage({
         </DataTable>
         <p className="mt-3 text-[11px] leading-relaxed text-[var(--text-muted)]">
           <strong className="font-medium">Outlook</strong> is {lowerFirst(model.budget.outlookSource)}{' '}
-          Hover any line for how it is calculated. The two payroll rows are already inside COGS and
-          operating expenses — shown for visibility, never subtracted again.
+          Hover any line for how it is calculated. The payroll and depreciation rows are already inside the
+          line above them — shown for visibility, never subtracted again. Other income and other expenses sit
+          below net operating income, as on QuickBooks&rsquo; Profit and Loss.
         </p>
       </Card>
       </section>
@@ -368,18 +371,54 @@ function headlineTiles(model: FinanceViewModel): HeadlineTile[] {
     };
   };
 
+  const netMargin = line('net_margin_pct');
+  // The tiles follow the period chosen at the top. Westport, December 2026:
+  // "When you pull up a custom period … the top numbers don't reflect that
+  // custom period. They reflect the last month in period." With a period of
+  // more than one month the first three tiles total the period and the fourth
+  // keeps the latest month in view.
+  const periodTiles: HeadlineTile[] = model.periodIsMonth
+    ? [
+        { label: 'Revenue', value: money(revenue.month.actual), ...vsBudget(revenue.month, true), hint: `Revenue for ${model.monthLabel} from the QuickBooks P&L, against the budget.`, href: '#pl' },
+        {
+          label: 'Gross margin',
+          value: formatNumber(grossMargin.month.actual, 'percent'),
+          context: grossMargin.month.budget === null ? 'No budget loaded' : `${points(grossMargin.month.variance)} vs budget`,
+          tone: grossMargin.month.variance === null ? 'neutral' : grossMargin.month.variance >= 0 ? 'good' : 'bad',
+          hint: `Gross profit ÷ revenue for ${model.monthLabel}.`,
+          href: '#pl',
+        },
+        { label: 'Net profit', value: money(netProfit.month.actual), ...vsPrior(netProfit.month.actual, netProfit.priorMonth, shortLabel(model.priorMonthLabel), true), hint: 'QuickBooks’ Net Income for the month: net operating income plus other income less other expenses.', href: '#change' },
+        {
+          label: 'Net margin',
+          value: formatNumber(netMargin.month.actual, 'percent'),
+          ...vsPrior(netProfit.month.actual, netProfit.priorYear, shortLabel(model.priorYearLabel), true),
+          hint: `Net profit ÷ revenue for ${model.monthLabel}; the comparison is net profit against the same month last year.`,
+          href: '#pl',
+        },
+      ]
+    : [
+        { label: `${model.periodTitle} revenue`, value: money(revenue.ytd.actual), ...vsBudget(revenue.ytd, true), hint: `Revenue ${model.ytdLabel} from the QuickBooks P&L, against the budget for the same months.`, href: '#pl' },
+        {
+          label: `${model.periodTitle} gross margin`,
+          value: formatNumber(grossMargin.ytd.actual, 'percent'),
+          context: grossMargin.ytd.budget === null ? 'No budget loaded' : `${points(grossMargin.ytd.variance)} vs budget`,
+          tone: grossMargin.ytd.variance === null ? 'neutral' : grossMargin.ytd.variance >= 0 ? 'good' : 'bad',
+          hint: `Gross profit ÷ revenue, ${model.ytdLabel}.`,
+          href: '#pl',
+        },
+        {
+          label: `${model.periodTitle} net profit`,
+          value: money(netProfit.ytd.actual),
+          ...vsPrior(netProfit.ytd.actual, netProfit.priorYearYtd, model.priorYtdLabel, true),
+          hint: `QuickBooks’ Net Income, ${model.ytdLabel}, against the same months last year.`,
+          href: '#pl',
+        },
+        { label: `Net profit · ${shortLabel(model.monthLabel)}`, value: money(netProfit.month.actual), ...vsPrior(netProfit.month.actual, netProfit.priorMonth, shortLabel(model.priorMonthLabel), true), hint: `The latest month of the period, ${model.monthLabel}.`, href: '#change' },
+      ];
+
   return [
-    { label: 'Revenue', value: money(revenue.month.actual), ...vsBudget(revenue.month, true), hint: 'Month revenue from the QuickBooks P&L, against the budget.', href: '#pl' },
-    {
-      label: 'Gross margin',
-      value: formatNumber(grossMargin.month.actual, 'percent'),
-      context: grossMargin.month.budget === null ? 'No budget loaded' : `${points(grossMargin.month.variance)} vs budget`,
-      tone: grossMargin.month.variance === null ? 'neutral' : grossMargin.month.variance >= 0 ? 'good' : 'bad',
-      hint: 'Gross profit ÷ revenue for the month.',
-      href: '#pl',
-    },
-    { label: 'Net profit', value: money(netProfit.month.actual), ...vsPrior(netProfit.month.actual, netProfit.priorMonth, shortLabel(model.priorMonthLabel), true), hint: 'Gross profit − operating expenses.', href: '#change' },
-    { label: `${model.periodTitle === 'Year to date' ? 'YTD' : 'Period'} net profit`, value: money(netProfit.ytd.actual), ...vsBudget(netProfit.ytd, true), hint: `Net profit ${model.ytdLabel}.`, href: '#pl' },
+    ...periodTiles,
     {
       label: 'Working capital',
       value: money(wc.workingCapital),
@@ -410,14 +449,14 @@ function DivisionBreakdown({ model }: { model: FinanceViewModel }) {
     <Card>
       <CardHeader
         title="By division"
-        subtitle={`Each division for ${model.monthLabel} beside ARG Total, with its share of revenue and its year to date. QuickBooks classes that are not a division are part of ARG Total and listed under the divisions, so the rows add up to it.`}
+        subtitle={`Each division for ${model.monthLabel} beside ARG Total, with its share of revenue and its ${model.periodTitle.toLowerCase()} (${model.ytdLabel}). Shaded rows total a group of divisions (e.g. Process Service = TP + LITS; set in Admin → Class mapping) and are not added again into ARG Total. QuickBooks classes that are not a division are part of ARG Total and listed under the divisions, so the rows add up to it.`}
       />
       <DataTable dense>
         <thead>
           <tr>
             <GroupTh align="left"> </GroupTh>
             <GroupTh span={8}>{model.monthLabel}</GroupTh>
-            <GroupTh span={3}>Year to date</GroupTh>
+            <GroupTh span={3}>{model.periodTitle} · {model.ytdLabel}</GroupTh>
           </tr>
           <tr>
             <Th align="left">Division</Th>
@@ -436,9 +475,9 @@ function DivisionBreakdown({ model }: { model: FinanceViewModel }) {
         </thead>
         <tbody>
           {rows.map((row) => {
-            const weight = row.isTotal ? 600 : 400;
+            const weight = row.isTotal || row.isGroup ? 600 : 400;
             return (
-              <tr key={row.divisionCode}>
+              <tr key={row.divisionCode} style={row.isGroup ? { background: 'var(--surface-2)' } : undefined}>
                 <Td align="left" numeric={false} style={{ fontWeight: weight }}>
                   <span className="inline-flex items-center gap-2">
                     {row.color ? (
@@ -619,7 +658,7 @@ function TieOut({ model }: { model: FinanceViewModel }) {
     <Card>
       <CardHeader
         title="Ties to QuickBooks"
-        subtitle={`ARG Total — the four divisions plus the classes outside them — against QuickBooks' own Total column for ${model.monthLabel}.`}
+        subtitle={`ARG Total — the four divisions plus the classes outside them — against ${tie.printedTotals ? 'the totals QuickBooks prints on its Profit and Loss' : "QuickBooks' own Total column"}, ${model.periodIsMonth ? model.monthLabel : `${model.ytdLabel} (${tie.months} months)`}.`}
         action={
           <Chip
             tone={tie.allTie ? 'good' : 'critical'}
@@ -644,7 +683,7 @@ function TieOut({ model }: { model: FinanceViewModel }) {
         </thead>
         <tbody>
           {tie.rows.map((row) => (
-            <tr key={row.label}>
+            <tr key={row.label} style={row.isSubtotal ? { fontWeight: 600 } : undefined}>
               <Td align="left" numeric={false}>
                 {row.label}
               </Td>
@@ -670,6 +709,9 @@ function TieOut({ model }: { model: FinanceViewModel }) {
         allocated to the business lines at month end, and Not Specified (posted with no class) — are part of
         ARG Total and shown here by class. It ties when ARG Total equals QuickBooks to the dollar. Before a
         month closes, Z Alloc usually holds expenses not yet allocated; afterwards it should be close to zero.
+        {tie.printedTotals
+          ? ' Each line is compared with the total QuickBooks itself prints — Total Income, Gross Profit, Total Expenses, Net Operating Income, Other Income and Expenses, Net Income — so the Profit and Loss report in QuickBooks for the same dates shows the same figures.'
+          : ' QuickBooks’ printed totals (Net Income and the subtotals) load with the next pull; until then each line is compared with the Total column’s rows.'}
       </p>
     </Card>
   );

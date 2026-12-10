@@ -1,3 +1,4 @@
+import { deniesFinancials } from '@/lib/auth/access';
 import { getSessionUser } from '@/lib/auth/session';
 import { getDb } from '@/lib/db/client';
 import * as t from '@/lib/db/schema';
@@ -18,6 +19,8 @@ export const dynamic = 'force-dynamic';
 export async function GET(request: Request) {
   const user = await getSessionUser();
   if (!user) return new Response('Your session has expired.', { status: 401 });
+  const denied = deniesFinancials(user);
+  if (denied) return denied;
 
   const params = new URL(request.url).searchParams;
   const requested = params.get('month') ?? '';

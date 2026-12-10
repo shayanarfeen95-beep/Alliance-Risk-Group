@@ -20,7 +20,7 @@ export default async function LoginPage({
   let unreachable = false;
   let overQuota = false;
   try {
-    if (await getSessionUser()) redirect(next ?? '/executive');
+    if (await getSessionUser()) redirect(next ?? '/');
 
     // A provisioned-but-empty database has no account to sign in with. Send the
     // first visitor to setup rather than to a form that cannot succeed.

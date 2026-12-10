@@ -3,7 +3,7 @@ import { getDb } from '@/lib/db/client';
 import * as t from '@/lib/db/schema';
 import type { SessionUser } from '@/lib/auth/session';
 import type { SemanticSession } from '@/lib/semantic/resolve';
-import { AGENT_TOOLS, toolByName, type ToolContext } from './tools';
+import { toolByName, toolsFor, type ToolContext } from './tools';
 import { buildSystemPrompt, type PageContext } from './prompt';
 import {
   activeModel,
@@ -106,7 +106,8 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
     conversationId: input.conversationId,
   };
 
-  const tools = AGENT_TOOLS.map((tool) => ({
+  // Only the tools this person may use: no QuickBooks tool for a Sales user.
+  const tools = toolsFor(input.user).map((tool) => ({
     name: tool.name,
     description: tool.description,
     input_schema: tool.input_schema,
@@ -265,7 +266,7 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
     const toolResults: AgentToolResult[] = [];
 
     for (const toolUse of toolUses) {
-      const tool = toolByName(toolUse.name);
+      const tool = toolByName(toolUse.name, input.user);
       if (!tool) {
         toolResults.push({
           id: toolUse.id,
