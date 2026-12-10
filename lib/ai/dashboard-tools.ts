@@ -3,6 +3,7 @@ import { KPI_REGISTRY } from '@/lib/semantic/registry';
 import { monthsInRange, resolveRange } from '@/lib/dashboards/range';
 import { seesFinancials } from '@/lib/auth/pages';
 import {
+  dashboardHref,
   dashboardSpecJsonSchema,
   parseDashboardSpec,
   WIDGET_TYPE_LABELS,
@@ -70,7 +71,7 @@ const describe = (dashboard: StoredDashboard) => ({
   description: dashboard.description,
   widgets: dashboard.spec.widgets.map((widget) => ({ id: widget.id, type: widget.type, title: widget.title ?? null, width: widget.width })),
   filters: dashboard.spec.filters,
-  link: `/dashboards/${dashboard.id}`,
+  link: dashboardHref(dashboard),
   builtByAssistant: dashboard.createdByAgent,
 });
 
@@ -121,7 +122,7 @@ export const buildDashboard: ToolDefinition = {
           'Tell the person the dashboard is built and saved, name what is on it in a sentence or two (any figure you quote is for opensOnPeriod — say so), and say they can open it with the button below the answer, change the filters at the top, or ask you to change it. If any widget does not work, say which and why, and offer to fix it with update_dashboard.',
       },
       activity: `Built a dashboard: ${dashboard.name} (${dashboard.spec.widgets.length} widgets)`,
-      link: { href: `/dashboards/${dashboard.id}`, label: `Open “${dashboard.name}”` },
+      link: { href: dashboardHref(dashboard), label: `Open “${dashboard.name}”` },
     };
   },
 };
@@ -209,7 +210,7 @@ export const updateDashboardTool: ToolDefinition = {
         instruction: 'Say briefly what changed and that it is saved; mention any widget that does not work and why.',
       },
       activity: `Changed the dashboard: ${updated.name}`,
-      link: { href: `/dashboards/${updated.id}`, label: `Open “${updated.name}”` },
+      link: { href: dashboardHref(updated), label: `Open “${updated.name}”` },
     };
   },
 };

@@ -406,3 +406,15 @@ export function dashboardSpecJsonSchema(kpiIds: string[]): Record<string, unknow
     },
   };
 }
+
+/** The query that opens a dashboard on the period it was saved with. */
+export function periodQuery(filters: DashboardFilters): Record<string, string> {
+  const period = filters.period;
+  if (period?.preset === 'custom' && period.from && period.to) return { range: 'custom', from: period.from, to: period.to };
+  return { range: period?.preset ?? 'ytd' };
+}
+
+/** A link to a dashboard, opening on its saved period. */
+export function dashboardHref(dashboard: { id: string; spec: { filters: DashboardFilters } }, extra: Record<string, string> = {}): string {
+  return `/dashboards/${dashboard.id}?${new URLSearchParams({ ...periodQuery(dashboard.spec.filters), ...extra }).toString()}`;
+}

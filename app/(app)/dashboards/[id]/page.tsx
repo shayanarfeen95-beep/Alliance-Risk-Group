@@ -1,7 +1,7 @@
 import { requirePage } from '@/lib/auth/access';
 import type { Metadata } from 'next';
 import Link from 'next/link';
-import { notFound, redirect } from 'next/navigation';
+import { notFound } from 'next/navigation';
 import { ArrowLeft, Copy, Pencil, Sparkles, Trash2 } from 'lucide-react';
 import { getDb } from '@/lib/db/client';
 import { seesFinancials } from '@/lib/auth/pages';
@@ -10,7 +10,8 @@ import { monthsInRange } from '@/lib/dashboards/range';
 import { KPI_REGISTRY } from '@/lib/semantic/registry';
 import { canEditDashboard, getDashboard } from '@/lib/dashboards/custom/store';
 import { runDashboard, type RenderedWidget } from '@/lib/dashboards/custom/engine';
-import { DEAL_STATUS_LABELS, DEAL_STATUSES, type DashboardFilters } from '@/lib/dashboards/custom/spec';
+import { DEAL_STATUS_LABELS, DEAL_STATUSES, periodQuery, type DashboardFilters } from '@/lib/dashboards/custom/spec';
+import { SyncPeriodToUrl } from '@/components/dashboards/sync-period';
 import { companyNames, toDealRow } from '@/lib/dashboards/deal-rows';
 import { ChartCard } from '@/components/charts/chart-card';
 import { DealDrillProvider, DealList } from '@/components/charts/deal-drill';
@@ -44,20 +45,11 @@ export default async function CustomDashboardPage({
   const dashboard = await getDashboard(db, user, id);
   if (!dashboard) notFound();
 
-  // Opened without a period: the one the dashboard was saved with.
-  const saved = dashboard.spec.filters.period;
-  if (saved && !['range', 'from', 'to', 'month'].some((key) => typeof query[key] === 'string')) {
-    const next = new URLSearchParams();
-    for (const [key, value] of Object.entries(query)) if (typeof value === 'string') next.set(key, value);
-    next.set('range', saved.preset);
-    if (saved.preset === 'custom' && saved.from && saved.to) {
-      next.set('from', saved.from);
-      next.set('to', saved.to);
-    }
-    redirect(`/dashboards/${id}?${next.toString()}`);
-  }
-
-  const context = await loadDashboardContext(query);
+  // Opened without a period: the one the dashboard was saved with, applied at
+  // once (SyncPeriodToUrl then puts it in the URL for the control at the top).
+  const hasPeriod = ['range', 'from', 'to', 'month'].some((key) => typeof query[key] === 'string');
+  const savedPeriod = periodQuery(dashboard.spec.filters);
+  const context = await loadDashboardContext(hasPeriod ? query : { ...query, ...savedPeriod });
   const { session, range, divisionCode } = context;
   const months = monthsInRange(range).filter((month) => month <= session.period.month);
 
@@ -128,6 +120,7 @@ export default async function CustomDashboardPage({
 
   return (
     <div className="space-y-4">
+      {hasPeriod ? null : <SyncPeriodToUrl period={savedPeriod} />}
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="max-w-3xl">
           <Link href="/dashboards" className="inline-flex items-center gap-1 text-[11.5px] text-[var(--text-muted)] hover:underline">

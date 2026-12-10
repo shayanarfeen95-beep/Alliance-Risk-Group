@@ -5,7 +5,7 @@ import { revalidatePath } from 'next/cache';
 import { getDb } from '@/lib/db/client';
 import { getSessionUser } from '@/lib/auth/session';
 import { userPages } from '@/lib/auth/pages';
-import { DASHBOARD_TEMPLATES } from '@/lib/dashboards/custom/spec';
+import { DASHBOARD_TEMPLATES, dashboardHref } from '@/lib/dashboards/custom/spec';
 import { createDashboard, deleteDashboard, getDashboard, updateDashboard } from '@/lib/dashboards/custom/store';
 
 export interface DashboardActionState {
@@ -32,7 +32,7 @@ export async function createDashboardAction(formData: FormData): Promise<void> {
     spec: template?.spec ?? { version: 1, filters: { period: { preset: 'ytd' } }, widgets: [] },
   });
   revalidatePath('/dashboards');
-  redirect(`/dashboards/${created.id}${template ? '' : '?edit=1'}`);
+  redirect(dashboardHref(created, template ? {} : { edit: '1' }));
 }
 
 /** Saves the whole dashboard from the editor. */
@@ -74,7 +74,7 @@ export async function duplicateDashboardAction(formData: FormData): Promise<void
     spec: source.spec,
   });
   revalidatePath('/dashboards');
-  redirect(`/dashboards/${copy.id}?edit=1`);
+  redirect(dashboardHref(copy, { edit: '1' }));
 }
 
 export async function deleteDashboardAction(formData: FormData): Promise<void> {
