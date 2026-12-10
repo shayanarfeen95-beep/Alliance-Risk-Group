@@ -1,6 +1,6 @@
 import 'server-only';
 import { KPI_REGISTRY } from '@/lib/semantic/registry';
-import { monthBounds, formatMonthShort } from '@/lib/semantic/periods';
+import { monthsInRange, resolveRange } from '@/lib/dashboards/range';
 import { seesFinancials } from '@/lib/auth/pages';
 import {
   dashboardSpecJsonSchema,
@@ -26,33 +26,42 @@ import type { ToolContext, ToolDefinition } from './tools';
 
 const kpiIds = () => KPI_REGISTRY.map((kpi) => kpi.id);
 
-/** Runs the dashboard for year to date, as the person would first open it, and reports each widget. */
+/**
+ * Runs the dashboard over the period it opens with — as the person will first
+ * see it — and reports each widget, so what the assistant says matches the page.
+ */
 async function check(spec: DashboardSpec, context: ToolContext) {
   const { session } = context;
-  const months = session.period.ytdMonths;
+  const saved = spec.filters.period;
+  const available = [...session.bundle.periodState.keys()].sort().reverse();
+  const range = resolveRange(
+    saved ? { range: saved.preset, ...(saved.preset === 'custom' ? { from: saved.from, to: saved.to } : {}) } : { range: 'ytd' },
+    session.period.month,
+    available,
+  );
+  const inRange = monthsInRange(range).filter((month) => month <= session.period.month);
+  const months = inRange.length ? inRange : [session.period.month];
   const run = await runDashboard(spec, {
     db: context.db,
     user: context.user,
     session,
-    period: {
-      months,
-      start: monthBounds(months[0]!).start,
-      endExclusive: monthBounds(months[months.length - 1]!).endExclusive,
-      label: `${formatMonthShort(months[0]!)} – ${formatMonthShort(months[months.length - 1]!)}`,
-    },
+    period: { months, start: range.start, endExclusive: range.endExclusive, label: range.label },
     divisionCode: 'ARG_TOTAL',
     filters: spec.filters,
   });
-  return run.widgets.map((widget) => ({
-    id: widget.id,
-    type: WIDGET_TYPE_LABELS[widget.type].label,
-    title: 'title' in widget && widget.title ? widget.title : widget.kind === 'chart' ? widget.chart.title : null,
-    ...(widget.kind === 'error'
-      ? { works: false, problem: widget.message }
-      : widget.kind === 'tile'
-        ? { works: true, showsNow: widget.value }
-        : { works: true }),
-  }));
+  return {
+    period: range.label,
+    widgets: run.widgets.map((widget) => ({
+      id: widget.id,
+      type: WIDGET_TYPE_LABELS[widget.type].label,
+      title: 'title' in widget && widget.title ? widget.title : widget.kind === 'chart' ? widget.chart.title : null,
+      ...(widget.kind === 'error'
+        ? { works: false, problem: widget.message }
+        : widget.kind === 'tile'
+          ? { works: true, showsNow: widget.value, detail: widget.detail }
+          : { works: true }),
+    })),
+  };
 }
 
 const describe = (dashboard: StoredDashboard) => ({
@@ -100,15 +109,16 @@ export const buildDashboard: ToolDefinition = {
       byAgent: true,
       isShared: input.private !== true,
     });
-    const widgets = await check(dashboard.spec, context);
+    const checked = await check(dashboard.spec, context);
     return {
       result: {
         saved: true,
         dashboard: describe(dashboard),
-        widgetCheck: widgets,
+        opensOnPeriod: checked.period,
+        widgetCheck: checked.widgets,
         ...(dropped.length ? { note: `Widgets needing QuickBooks access will show as unavailable for this person: ${dropped.join(', ')}.` } : {}),
         instruction:
-          'Tell the person the dashboard is built and saved, name what is on it in a sentence or two, and say they can open it with the button below the answer, change the filters at the top, or ask you to change it. If any widget does not work, say which and why, and offer to fix it with update_dashboard.',
+          'Tell the person the dashboard is built and saved, name what is on it in a sentence or two (any figure you quote is for opensOnPeriod — say so), and say they can open it with the button below the answer, change the filters at the top, or ask you to change it. If any widget does not work, say which and why, and offer to fix it with update_dashboard.',
       },
       activity: `Built a dashboard: ${dashboard.name} (${dashboard.spec.widgets.length} widgets)`,
       link: { href: `/dashboards/${dashboard.id}`, label: `Open “${dashboard.name}”` },
@@ -189,12 +199,13 @@ export const updateDashboardTool: ToolDefinition = {
     } catch (error) {
       return { result: { saved: false, error: error instanceof Error ? error.message : String(error) } };
     }
-    const check_ = await check(updated.spec, context);
+    const checked = await check(updated.spec, context);
     return {
       result: {
         saved: true,
         dashboard: describe(updated),
-        widgetCheck: check_,
+        opensOnPeriod: checked.period,
+        widgetCheck: checked.widgets,
         instruction: 'Say briefly what changed and that it is saved; mention any widget that does not work and why.',
       },
       activity: `Changed the dashboard: ${updated.name}`,

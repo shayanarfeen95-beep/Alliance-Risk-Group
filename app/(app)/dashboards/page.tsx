@@ -95,7 +95,11 @@ export default async function DashboardsPage() {
               return (
                 <Link
                   key={dashboard.id}
-                  href={`/dashboards/${dashboard.id}`}
+                  href={`/dashboards/${dashboard.id}?${new URLSearchParams(
+                    dashboard.spec.filters.period?.preset === 'custom' && dashboard.spec.filters.period.from && dashboard.spec.filters.period.to
+                      ? { range: 'custom', from: dashboard.spec.filters.period.from, to: dashboard.spec.filters.period.to }
+                      : { range: dashboard.spec.filters.period?.preset ?? 'ytd' },
+                  ).toString()}`}
                   className="flex flex-col gap-1 rounded-[var(--radius-lg)] border p-4 transition-shadow hover:shadow-[var(--shadow-raised)]"
                   style={{ background: 'var(--surface-1)', borderColor: 'var(--border)' }}
                 >

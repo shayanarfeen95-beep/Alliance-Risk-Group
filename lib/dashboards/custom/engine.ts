@@ -405,17 +405,18 @@ class Engine {
 
     if (widget.groupBy === 'none') {
       const value = this.measure(deals, widget.measure);
-      let detail = `${deals.length} deal${deals.length === 1 ? '' : 's'}`;
+      // A count already says how many deals; an amount says how many it adds up.
+      let detail = widget.measure === 'count' ? '' : `${deals.length} deal${deals.length === 1 ? '' : 's'}`;
       let tone: 'good' | 'bad' | 'neutral' = 'neutral';
       const status = widget.status ?? this.input.filters.dealStatus ?? 'all';
       if (status !== 'open') {
         const before = this.measure(this.dealsFor(widget.status, widget.dateField, -1), widget.measure);
         const delta = value - before;
-        detail += ` · ${delta >= 0 ? '+' : ''}${formatNumber(delta, valueFormat)} vs last year (${formatNumber(before, valueFormat)})`;
+        detail += `${detail ? ' · ' : ''}${delta >= 0 ? '+' : ''}${formatNumber(delta, valueFormat)} vs the same period last year (${formatNumber(before, valueFormat)})`;
         tone = delta === 0 ? 'neutral' : delta > 0 && status !== 'lost' ? 'good' : status === 'lost' ? (delta > 0 ? 'bad' : 'good') : 'bad';
       }
       for (const deal of deals) this.dealIds.add(deal.dealId);
-      return { id: widget.id, width: widget.width, type: widget.type, kind: 'tile', title, value: formatNumber(value, valueFormat), detail, tone, note: description };
+      return { id: widget.id, width: widget.width, type: widget.type, kind: 'tile', title, value: formatNumber(value, valueFormat), detail: detail || null, tone, note: description };
     }
 
     const { session } = this.input;
@@ -470,7 +471,7 @@ class Engine {
       height: widget.form === 'horizontalBar' ? Math.max(220, rows.length * 30 + 40) : 280,
       drill: Object.fromEntries(rows.map((row) => [row.key, row.deals.map((deal) => deal.dealId)])),
       showValues: widget.form === 'bar' || widget.form === 'horizontalBar',
-      note: `${deals.length} deals. Click a bar for the deals behind it.`,
+      note: `${deals.length} deal${deals.length === 1 ? "" : "s"} in all.`,
     };
     if (widget.form === 'table') {
       return {
