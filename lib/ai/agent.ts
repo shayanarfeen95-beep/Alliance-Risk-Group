@@ -3,7 +3,7 @@ import { getDb } from '@/lib/db/client';
 import * as t from '@/lib/db/schema';
 import type { SessionUser } from '@/lib/auth/session';
 import type { SemanticSession } from '@/lib/semantic/resolve';
-import { AGENT_TOOLS, toolByName, type ToolContext } from './tools';
+import { toolByName, toolsFor, type ToolContext } from './tools';
 import { buildSystemPrompt, type PageContext } from './prompt';
 import {
   activeModel,
@@ -14,6 +14,8 @@ import {
   type ConversationMessage,
 } from './provider';
 import type { ChartCardProps } from '@/components/charts/chart-card';
+import { and, eq, inArray } from 'drizzle-orm';
+import { unsupportedFigures } from './figure-check';
 
 /**
  * The agent loop.
@@ -59,6 +61,8 @@ export interface AgentTurnInput {
 
 export type AgentStreamEvent =
   | { type: 'text'; delta: string }
+  /** The answer so far is withdrawn: it stated a figure no tool returned. */
+  | { type: 'reset' }
   | { type: 'activity'; tool: string; summary: string }
   | { type: 'citations'; citations: AgentCitation[] }
   | { type: 'view'; view: ChartCardProps }
@@ -78,6 +82,8 @@ export interface AgentTurnResult {
   activity: Array<{ tool: string; summary: string }>;
   view?: ChartCardProps;
   verifyHref?: string;
+  /** What the link under the answer says, when a tool supplied it. */
+  verifyLabel?: string;
   isRefusal?: boolean;
   pendingAction?: { id: string; label: string; detail: string };
 }
@@ -102,7 +108,8 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
     conversationId: input.conversationId,
   };
 
-  const tools = AGENT_TOOLS.map((tool) => ({
+  // Only the tools this person may use: no QuickBooks tool for a Sales user.
+  const tools = toolsFor(input.user).map((tool) => ({
     name: tool.name,
     description: tool.description,
     input_schema: tool.input_schema,
@@ -118,6 +125,7 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
   const emit = input.onEvent ?? (() => {});
   let view: ChartCardProps | undefined;
   let pendingAction: AgentTurnResult['pendingAction'];
+  let link: { href: string; label: string } | undefined;
 
   /**
    * Text the model produced across the whole turn, including what it said before
@@ -138,6 +146,39 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
    * a second retry never has, so there is not one.
    */
   let nudged = false;
+
+  /**
+   * What the figures in an answer may come from: every tool result in this
+   * conversation, and what the user wrote. NOT the assistant's earlier answers —
+   * repeating a number from one of those is exactly how an unsourced figure
+   * survives from turn to turn.
+   */
+  const evidence: string[] = input.messages
+    .filter((message) => message.role === 'user')
+    .map((message) => message.content);
+  if (input.conversationId) {
+    // Every question of this chat, not only this one: a follow-up may quote a
+    // figure a tool returned two questions ago.
+    const [own] = await db
+      .select({ threadId: t.agentConversation.threadId })
+      .from(t.agentConversation)
+      .where(eq(t.agentConversation.id, input.conversationId))
+      .limit(1);
+    const ids = own?.threadId
+      ? (
+          await db
+            .select({ id: t.agentConversation.id })
+            .from(t.agentConversation)
+            .where(eq(t.agentConversation.threadId, own.threadId))
+        ).map((row) => row.id)
+      : [input.conversationId];
+    const earlier = await db
+      .select({ output: t.aiQueryLog.toolOutput })
+      .from(t.aiQueryLog)
+      .where(and(inArray(t.aiQueryLog.conversationId, ids), eq(t.aiQueryLog.role, 'tool')));
+    for (const row of earlier) if (row.output) evidence.push(JSON.stringify(row.output));
+  }
+  let checked = false;
 
   for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
     const turn = await streamTurn({
@@ -167,10 +208,38 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
         continue;
       }
 
+      // Every dollar figure and count must be one a tool returned. The first
+      // time one is not, the answer is withdrawn from the screen and sent back
+      // to be rewritten; a second time, it is marked rather than shown as fact.
+      let answer = text || FALLBACK_ANSWER;
+      const unsupported = text ? unsupportedFigures(text, evidence) : [];
+      if (unsupported.length && !checked) {
+        checked = true;
+        emit({ type: 'reset' });
+        spoken = '';
+        messages.push({ role: 'assistant', content: text });
+        messages.push({
+          role: 'user',
+          content:
+            `Before this reaches the reader: your answer states ${unsupported.map((f) => `"${f.text}"`).join(', ')}, ` +
+            'but no tool in this conversation returned ' +
+            (unsupported.length === 1 ? 'that figure' : 'those figures') +
+            '. Call the tool that returns each one, or leave it out and say it is not available. Do not repeat a ' +
+            'figure from an earlier answer unless a tool returned it. Rewrite the whole answer.',
+        });
+        continue;
+      }
+      if (unsupported.length) {
+        const note =
+          `\n\n_Not confirmed by the data: ${unsupported.map((f) => f.text).join(', ')}. ` +
+          'Treat ' + (unsupported.length === 1 ? 'it' : 'them') + ' as unverified._';
+        answer += note;
+        emit({ type: 'text', delta: note });
+      }
+
       // What is logged is what the user was shown. Logging the empty string
       // while showing a fallback would leave an audit trail that disagrees with
       // the conversation it is supposed to be a record of.
-      const answer = text || FALLBACK_ANSWER;
 
       await logTurn(db, input, 'assistant', answer, false, Date.now() - started, citations, model);
 
@@ -182,6 +251,7 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
         activity,
         view,
         pendingAction,
+        ...(link ? { verifyHref: link.href, verifyLabel: link.label } : {}),
       };
     }
 
@@ -200,7 +270,7 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
     const toolResults: AgentToolResult[] = [];
 
     for (const toolUse of toolUses) {
-      const tool = toolByName(toolUse.name);
+      const tool = toolByName(toolUse.name, input.user);
       if (!tool) {
         toolResults.push({
           id: toolUse.id,
@@ -217,6 +287,7 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
           activity.push({ tool: tool.name, summary: outcome.activity });
           emit({ type: 'activity', tool: tool.name, summary: outcome.activity });
         }
+        if (outcome.link) link = outcome.link;
         if (outcome.view) {
           view = outcome.view;
           emit({ type: 'view', view: outcome.view });
@@ -237,7 +308,9 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
           model,
         });
 
-        toolResults.push({ id: toolUse.id, content: JSON.stringify(outcome.result) });
+        const serialised = JSON.stringify(outcome.result);
+        evidence.push(serialised);
+        toolResults.push({ id: toolUse.id, content: serialised });
       } catch (error) {
         toolResults.push({
           id: toolUse.id,
@@ -258,6 +331,7 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
     activity,
     view,
     pendingAction,
+    ...(link ? { verifyHref: link.href, verifyLabel: link.label } : {}),
   };
 }
 

@@ -15,9 +15,9 @@
 import Decimal from 'decimal.js';
 import { safeDiv } from '@/lib/money';
 import {
-  hasBudget,
+  balanceSheetFor,
+  budgetFor,
   hasPl,
-  sumBs,
   sumBudget,
   sumPl,
   sumPlOverMonths,
@@ -25,7 +25,7 @@ import {
   key,
   type FactBundle,
 } from './facts';
-import { annualise, monthBounds, type MonthKey } from './periods';
+import { addMonths, annualise, daysInMonth, monthBounds, type MonthKey } from './periods';
 import type { Citation, KpiComputation, KpiDefinition, KpiInput, Unavailable } from './types';
 
 // ---------------------------------------------------------------------------
@@ -37,15 +37,50 @@ const ZERO = new Decimal(0);
 /**
  * §4.2 derived measures. Computed, never stored.
  *
- *   gross_profit = revenue − cogs      // payroll_direct is NOT subtracted
- *   net_profit   = gross_profit − opex // payroll_expense is NOT subtracted
+ *   gross_profit         = revenue − cogs      // payroll_direct is NOT subtracted
+ *   net_operating_income = gross_profit − opex // payroll_expense is NOT subtracted
+ *   net_profit           = net_operating_income + other_income − other_expense
+ *                          — QuickBooks' Net Income
  */
 function grossProfitOf(pl: { revenue: Decimal; cogs: Decimal }): Decimal {
   return pl.revenue.minus(pl.cogs);
 }
 
-function netProfitOf(pl: { revenue: Decimal; cogs: Decimal; opex: Decimal }): Decimal {
+function netOperatingIncomeOf(pl: { revenue: Decimal; cogs: Decimal; opex: Decimal }): Decimal {
   return grossProfitOf(pl).minus(pl.opex);
+}
+
+function netProfitOf(pl: {
+  revenue: Decimal;
+  cogs: Decimal;
+  opex: Decimal;
+  otherIncome?: Decimal;
+  otherExpense?: Decimal;
+}): Decimal {
+  return netOperatingIncomeOf(pl)
+    .plus(pl.otherIncome ?? ZERO)
+    .minus(pl.otherExpense ?? ZERO);
+}
+
+/**
+ * Westport, November 2026: "Deal stage is any of Qualified Discovery, Proposal,
+ * Solution Alignment, Contracting, or Compliance Review (Sales Pipeline) … and
+ * get rid of the trailing 12 months and leave it open to any deal that meets
+ * the above qualifications, no matter when the create date is."
+ */
+export const OPEN_PIPELINE_STAGES = [
+  'Qualified Discovery',
+  'Proposal',
+  'Solution Alignment',
+  'Contracting',
+  'Compliance Review',
+] as const;
+
+/** Compared the way HubSpot's "is any of" compares: case and punctuation aside. */
+function sameLabel(stored: string | null | undefined, wanted: string): boolean {
+  if (!stored) return false;
+  const normal = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return normal(stored) === normal(wanted);
 }
 
 function unavailable(reason: Unavailable['reason'], detail: string): KpiComputation {
@@ -54,6 +89,33 @@ function unavailable(reason: Unavailable['reason'], detail: string): KpiComputat
 
 function money(label: string, value: Decimal, source: Citation['source'], month?: MonthKey): Citation {
   return { label, value: value.toDecimalPlaces(2).toString(), source, periodMonth: month };
+}
+
+/**
+ * The budget a comparison is made against when none is named.
+ *
+ * QuickBooks' own budget first — it is the one ARG maintains in its books, and
+ * the one it asked to be measured against — then the operating budget from
+ * Google Sheets.
+ */
+/** A budget or forecast uploaded in Admin (Excel or CSV), e.g. the 2027 budget. */
+export const UPLOADED_BUDGET = 'UPLOAD_BUDGET';
+export const UPLOADED_FORECAST = 'UPLOAD_FORECAST';
+
+/**
+ * The budget a year is measured against: one uploaded for that year first —
+ * Westport, November 2026: "Would like to upload a Budget and Forecast for 2027
+ * and be able to have regular check-ins to how we are doing to plan" — then
+ * QuickBooks' own, then the Sheets budget.
+ */
+export function preferredBudgetScenario(bundle: FactBundle, year?: number): string {
+  if (year !== undefined) {
+    const prefix = `${UPLOADED_BUDGET}|${year}-`;
+    for (const key of bundle.budget.keys()) if (key.startsWith(prefix)) return UPLOADED_BUDGET;
+  }
+  for (const key of bundle.budget.keys()) if (key.startsWith('QBO_BUDGET|')) return 'QBO_BUDGET';
+  for (const key of bundle.company.keys()) if (key.startsWith('QBO_BUDGET|')) return 'QBO_BUDGET';
+  return 'MONTHLY_BUDGET';
 }
 
 const NO_PL_FOR_PERIOD =
@@ -233,11 +295,48 @@ const BASE_MEASURES: BaseSpec[] = [
     pick: (pl) => pl.opex,
   },
   {
+    id: 'net_operating_income',
+    workbookLabel: 'Net Operating Income',
+    name: 'Net Operating Income',
+    definition: 'Gross profit less operating expenses — QuickBooks’ Net Operating Income, before other income and other expenses.',
+    formula: 'gross_profit − opex',
+    higherIsBetter: true,
+    pick: (pl) => netOperatingIncomeOf(pl),
+  },
+  {
+    id: 'other_income',
+    workbookLabel: 'Other Income',
+    name: 'Other Income',
+    definition: 'QuickBooks’ Other Income section (e.g. interest income), below net operating income. Not revenue.',
+    formula: 'QBO total other income',
+    higherIsBetter: true,
+    pick: (pl) => pl.otherIncome,
+  },
+  {
+    id: 'other_expense',
+    workbookLabel: 'Other Expenses',
+    name: 'Other Expenses',
+    definition: 'QuickBooks’ Other Expenses section — depreciation, amortization, interest — below net operating income. Not operating expense.',
+    formula: 'QBO total other expenses',
+    higherIsBetter: false,
+    pick: (pl) => pl.otherExpense,
+  },
+  {
+    id: 'depreciation_amortization',
+    workbookLabel: 'Depreciation & Amortization',
+    name: 'Depreciation & Amortization (memo)',
+    definition: 'Depreciation and amortization accounts, wherever QuickBooks lists them. A MEMO line: already inside other expenses (or operating expenses) and never subtracted again.',
+    formula: 'Sum of accounts named depreciation or amortization',
+    higherIsBetter: false,
+    pick: (pl) => pl.depreciationAmortization,
+    notes: 'MEMO ONLY.',
+  },
+  {
     id: 'net_profit',
     workbookLabel: 'NOI %',
     name: 'Net Profit',
-    definition: 'Gross profit less operating expense.',
-    formula: 'gross_profit − opex',
+    definition: 'QuickBooks’ Net Income: net operating income plus other income less other expenses.',
+    formula: 'gross_profit − opex + other_income − other_expense',
     higherIsBetter: true,
     pick: (pl) => netProfitOf(pl),
   },
@@ -267,6 +366,8 @@ const baseDefinitions: KpiDefinition[] = BASE_MEASURES.map((spec) => ({
         money('Revenue', pl.revenue, 'QBO', period.month),
         money('COGS', pl.cogs, 'QBO', period.month),
         money('OpEx', pl.opex, 'QBO', period.month),
+        ...(pl.otherIncome.isZero() ? [] : [money('Other income', pl.otherIncome, 'QBO', period.month)]),
+        ...(pl.otherExpense.isZero() ? [] : [money('Other expenses', pl.otherExpense, 'QBO', period.month)]),
       ],
     };
   },
@@ -306,6 +407,58 @@ const ratioDefinitions: KpiDefinition[] = RATIOS.map((spec) => ({
   },
 }));
 
+const DSO_NO_SALES = 'N/A — there is no revenue in the period, so days sales outstanding cannot be calculated (shown as N/A, not 0).';
+
+/**
+ * Days sales outstanding over a run of months, per Westport's DSO note
+ * (December 2026):
+ *
+ *   DSO = A/R ÷ net credit sales × days in the period
+ *
+ * A/R is QuickBooks' balance sheet A/R at the end of the last month ('ending'),
+ * or the average of A/R at the end of the month before the run and at its end
+ * ('average'). Sales are QuickBooks Total Income over the same months. Days are
+ * the months' calendar days: 28–31 for one month, 89–92 for three. Worked
+ * example from the note: A/R $450,000, sales $300,000, 30 days → 45 days.
+ *
+ * Never 0 for want of data: no balance sheet, a month without a P&L, or no
+ * sales reads as unavailable (N/A).
+ */
+export function dsoOver(input: KpiInput, months: MonthKey[], basis: 'ending' | 'average'): KpiComputation {
+  const scope = balanceSheetScope(input);
+  if (scope) return { value: null, unavailable: scope, citations: [] };
+  const { bundle, divisions, isConsolidated } = input;
+  const first = months[0]!;
+  const last = months[months.length - 1]!;
+
+  const ending = balanceSheetFor(bundle, last, divisions, isConsolidated);
+  if (!ending) return unavailable('NO_DATA', 'No balance sheet loaded for this period.');
+  const opening = basis === 'average' ? balanceSheetFor(bundle, addMonths(first, -1), divisions, isConsolidated) : null;
+  if (basis === 'average' && !opening) {
+    return unavailable('NO_DATA', 'No balance sheet is loaded for the month before the period, so average A/R cannot be formed.');
+  }
+  const missing = months.filter((month) => !hasPl(bundle, month, divisions));
+  if (missing.length) return unavailable('NO_DATA', NO_PL_FOR_PERIOD);
+
+  const revenue = sumPlOverMonths(bundle, months, divisions).revenue;
+  if (!revenue.gt(0)) return unavailable('NO_DATA', DSO_NO_SALES);
+  const days = months.reduce((sum, month) => sum + daysInMonth(month), 0);
+  const ar = opening ? opening.accountsReceivable.plus(ending.accountsReceivable).div(2) : ending.accountsReceivable;
+  const span = months.length === 1 ? 'month' : `${months.length} months`;
+
+  return {
+    value: ar.div(revenue).times(days),
+    citations: [
+      ...(opening ? [money('A/R at the start (prior month end)', opening.accountsReceivable, 'QBO', addMonths(first, -1))] : []),
+      money(opening ? 'A/R at the end' : `A/R at ${span === 'month' ? 'month' : 'period'} end`, ending.accountsReceivable, 'QBO', last),
+      ...(opening ? [money('Average A/R', ar, 'Derived')] : []),
+      money(`Revenue for the ${span}`, revenue, 'QBO', last),
+      { label: `Days in the ${span}`, value: String(days), source: 'Derived' },
+    ],
+    components: { accountsReceivable: ar, revenue, days: new Decimal(days) },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Finance (8) — source: QuickBooks Online
 // ---------------------------------------------------------------------------
@@ -316,33 +469,56 @@ const financeDefinitions: KpiDefinition[] = [
     workbookLabel: 'Daily Sales Outstanding',
     name: 'Days Sales Outstanding',
     category: 'finance',
-    definition: 'How long it takes ARG to collect what it has billed.',
+    definition: 'How long it takes ARG to collect what it has billed: monthly DSO.',
     formula: '(A/R at month end ÷ revenue for the month) × days in month',
     sourceSystem: 'QuickBooks Online',
     format: 'days',
     higherIsBetter: false,
     refreshCadence: 'Daily while the month is open',
-    specReference: '§6 Finance',
-    notes: 'Days in month is actual calendar days, not 30.',
-    compute: (input) => {
-      const scope = balanceSheetScope(input);
-      if (scope) return { value: null, unavailable: scope, citations: [] };
-
-      const { period, bundle, divisions } = input;
-      const bs = sumBs(bundle, period.month, divisions);
-      if (!bs) return unavailable('NO_DATA', 'No balance sheet loaded for this period.');
-      const pl = sumPl(bundle, period.month, divisions);
-
-      return {
-        value: safeDiv(bs.accountsReceivable, pl.revenue).times(period.daysInMonth),
-        citations: [
-          money('A/R at month end', bs.accountsReceivable, 'QBO', period.month),
-          money('Revenue for the month', pl.revenue, 'QBO', period.month),
-          { label: 'Days in month', value: String(period.daysInMonth), source: 'Derived' },
-        ],
-        components: { accountsReceivable: bs.accountsReceivable, revenue: pl.revenue },
-      };
-    },
+    specReference: '§6 Finance; Westport DSO note, December 2026',
+    notes:
+      'Days in month is actual calendar days (28–31), not 30. Revenue is QuickBooks Total Income — ARG bills on account, so it stands for net credit sales. With no revenue in the month DSO is N/A, never 0.',
+    compute: (input) => dsoOver(input, [input.period.month], 'ending'),
+  },
+  {
+    id: 'dso_rolling_3m',
+    name: 'DSO (rolling 3 months)',
+    category: 'finance',
+    definition: 'DSO over the last three months, which smooths a single month’s billing swings.',
+    formula: '(A/R at the end of the 3 months ÷ revenue for the 3 months) × days in the 3 months (89–92)',
+    sourceSystem: 'QuickBooks Online',
+    format: 'days',
+    higherIsBetter: false,
+    refreshCadence: 'Daily while the month is open',
+    specReference: 'Westport DSO note, December 2026',
+    notes: 'The three months end with the reporting month. N/A when the three months have no revenue or one of them has no P&L loaded.',
+    compute: (input) => dsoOver(input, input.period.trailingThreeMonths, 'ending'),
+  },
+  {
+    id: 'dso_avg_ar',
+    name: 'DSO (monthly, average A/R)',
+    category: 'finance',
+    definition: 'Monthly DSO on the average of opening and closing A/R, which steadies it when A/R moves sharply within the month.',
+    formula: '(((A/R at prior month end + A/R at month end) ÷ 2) ÷ revenue for the month) × days in month',
+    sourceSystem: 'QuickBooks Online',
+    format: 'days',
+    higherIsBetter: false,
+    refreshCadence: 'Daily while the month is open',
+    specReference: 'Westport DSO note, December 2026 (alternative)',
+    compute: (input) => dsoOver(input, [input.period.month], 'average'),
+  },
+  {
+    id: 'dso_rolling_3m_avg_ar',
+    name: 'DSO (rolling 3 months, average A/R)',
+    category: 'finance',
+    definition: 'Rolling three-month DSO on the average of A/R at the start and the end of the three months.',
+    formula: '(((A/R before the 3 months + A/R at their end) ÷ 2) ÷ revenue for the 3 months) × days in the 3 months',
+    sourceSystem: 'QuickBooks Online',
+    format: 'days',
+    higherIsBetter: false,
+    refreshCadence: 'Daily while the month is open',
+    specReference: 'Westport DSO note, December 2026 (alternative)',
+    compute: (input) => dsoOver(input, input.period.trailingThreeMonths, 'average'),
   },
   {
     id: 'dpo',
@@ -362,8 +538,8 @@ const financeDefinitions: KpiDefinition[] = [
       const scope = balanceSheetScope(input);
       if (scope) return { value: null, unavailable: scope, citations: [] };
 
-      const { period, bundle, divisions } = input;
-      const bs = sumBs(bundle, period.month, divisions);
+      const { period, bundle, divisions, isConsolidated } = input;
+      const bs = balanceSheetFor(bundle, period.month, divisions, isConsolidated);
       if (!bs) return unavailable('NO_DATA', 'No balance sheet loaded for this period.');
       const pl = sumPl(bundle, period.month, divisions);
 
@@ -395,10 +571,11 @@ const financeDefinitions: KpiDefinition[] = [
       const scope = balanceSheetScope(input);
       if (scope) return { value: null, unavailable: scope, citations: [] };
 
-      const { period, bundle, divisions } = input;
-      const bs = sumBs(bundle, period.month, divisions);
+      const { period, bundle, divisions, isConsolidated } = input;
+      const bs = balanceSheetFor(bundle, period.month, divisions, isConsolidated);
       if (!bs) return unavailable('NO_DATA', 'No balance sheet loaded for this period.');
       const pl = sumPl(bundle, period.month, divisions);
+      if (!pl.revenue.gt(0)) return unavailable('NO_DATA', DSO_NO_SALES);
 
       const dso = safeDiv(bs.accountsReceivable, pl.revenue).times(period.daysInMonth);
       const dpo = safeDiv(bs.accountsPayable, pl.cogs).times(period.daysInMonth);
@@ -431,8 +608,8 @@ const financeDefinitions: KpiDefinition[] = [
       const scope = balanceSheetScope(input);
       if (scope) return { value: null, unavailable: scope, citations: [] };
 
-      const { period, bundle, divisions, options } = input;
-      const bs = sumBs(bundle, period.month, divisions);
+      const { period, bundle, divisions, options, isConsolidated } = input;
+      const bs = balanceSheetFor(bundle, period.month, divisions, isConsolidated);
       if (!bs) return unavailable('NO_DATA', 'No balance sheet loaded for this period.');
 
       const useTrailing = options?.variant === 'trailing_3m';
@@ -549,15 +726,19 @@ const financeDefinitions: KpiDefinition[] = [
     specReference: '§6 Finance, §7',
     notes:
       'Attainment ratio, NOT variance %. A deliberate Westport convention — preserve it. The two columns are labelled distinctly ("Attainment %" and "Variance $") because in the Excel a reader sees "−36,773" beside "84%" and reasonably assumes both are variances. Direction matters: above 100% is good on revenue and gross profit, bad on COGS, OpEx and payroll.',
-    compute: ({ period, bundle, divisions, options }) => {
-      const scenario = String(options?.scenario ?? 'MONTHLY_BUDGET');
+    compute: ({ period, bundle, divisions, options, isConsolidated }) => {
+      const scenario = String(options?.scenario ?? preferredBudgetScenario(bundle, period.fiscalYear));
       const lineItem = (options?.lineItem ?? 'revenue') as 'revenue' | 'cogs' | 'opex';
       const months = options?.scope === 'ytd' ? period.ytdMonths : [period.month];
 
-      if (!hasBudget(bundle, scenario, months, divisions)) {
+      const budget = budgetFor(bundle, scenario, months, divisions, lineItem, isConsolidated);
+      if (budget === null) {
         return unavailable(
           'NO_DATA',
-          `No ${scenario} figures exist for this period. The 10X plan covers 2026–2029 only and is blank outside that range.`,
+          `No ${scenario === 'TENX' ? '10X plan' : 'budget'} figures exist for this period and scope. ` +
+            (scenario === 'TENX'
+              ? 'The 10X plan covers 2026–2029 only and is blank outside that range.'
+              : 'Create the budget in QuickBooks (or load a budget tab from Google Sheets) and pull again.'),
         );
       }
       if (!hasPl(bundle, period.month, divisions)) return unavailable('NO_DATA', NO_PL_FOR_PERIOD);
@@ -565,7 +746,6 @@ const financeDefinitions: KpiDefinition[] = [
       const actualPl = sumPlOverMonths(bundle, months, divisions);
       const actual =
         lineItem === 'revenue' ? actualPl.revenue : lineItem === 'cogs' ? actualPl.cogs : actualPl.opex;
-      const budget = sumBudget(bundle, scenario, months, divisions, lineItem);
 
       return {
         value: safeDiv(actual, budget),
@@ -630,7 +810,7 @@ const cashPosition: KpiDefinition = {
   compute: (input) => {
     const scope = balanceSheetScope(input);
     if (scope) return { value: null, unavailable: scope, citations: [] };
-    const bs = sumBs(input.bundle, input.period.month, input.divisions);
+    const bs = balanceSheetFor(input.bundle, input.period.month, input.divisions, input.isConsolidated);
     if (!bs) return unavailable('NO_DATA', 'No balance sheet loaded for this period.');
     return { value: bs.cash, citations: [money('Cash', bs.cash, 'QBO', input.period.month)] };
   },
@@ -753,7 +933,8 @@ const salesDefinitions: KpiDefinition[] = [
     name: 'Pipeline Value',
     category: 'sales',
     definition: 'Total value of deals still open as of the reporting date.',
-    formula: 'SUM(amount) WHERE deal is open, as of the reporting date',
+    formula: 'SUM(amount) of deals created by month end and not closed by month end',
+    notes: 'Reconstructed from each deal\'s create and close dates, so a past month shows the pipeline as it stood then. Amounts are the deal\'s current amount — HubSpot does not keep amount history on this connection.',
     sourceSystem: 'HubSpot',
     format: 'currency',
     higherIsBetter: true,
@@ -762,19 +943,100 @@ const salesDefinitions: KpiDefinition[] = [
     compute: (input) => {
       const scope = hubspotScope(input);
       if (scope) return { value: null, unavailable: scope, citations: [] };
-      const open = input.bundle.deals.filter(
-        (deal) =>
-          !deal.isClosed &&
-          (input.isConsolidated ||
-            (deal.divisionCode !== null && input.divisions.includes(deal.divisionCode))),
-      );
+      // Open AT THE END OF THE REPORTING MONTH, not today. A deal counts if it
+      // had been created by then and had not yet closed. Reading today's open
+      // deals for every month made each past month, and every "vs prior month",
+      // report the same figure — a flat line labelled as a trend.
+      const { endExclusive } = monthBounds(input.period.month);
+      const open = input.bundle.deals.filter((deal) => {
+        const inScope =
+          input.isConsolidated ||
+          (deal.divisionCode !== null && input.divisions.includes(deal.divisionCode));
+        if (!inScope) return false;
+        if (deal.createdate && deal.createdate >= endExclusive) return false;
+        if (!deal.isClosed) return true;
+        return deal.closedate !== null && deal.closedate >= endExclusive;
+      });
       const total = open.reduce((sum, deal) => sum.plus(deal.amount), ZERO);
       return {
         value: total,
         citations: [
-          { label: 'Open deals', value: String(open.length), source: 'HubSpot' },
+          { label: 'Open deals at month end', value: String(open.length), source: 'HubSpot' },
           money('Pipeline value', total, 'HubSpot'),
         ],
+      };
+    },
+  },
+  {
+    id: 'open_pipeline_value',
+    name: 'Pipeline Value (Leadership: open stages)',
+    category: 'sales',
+    definition:
+      'Value of the deals in an open working stage — Qualified Discovery, Proposal, Solution Alignment, Contracting or Compliance Review — whenever they were created.',
+    formula: 'SUM(amount) of deals whose stage at month end is any of the five open stages',
+    notes:
+      'Westport\'s definition, November 2026, matching their HubSpot filter: deal stage is any of the five, no limit on create date. The current month reads each deal\'s stage today, as HubSpot does; a past month reads the stage each deal was in at that month\'s end, from its stage history. Amounts are the deal\'s current amount.',
+    sourceSystem: 'HubSpot (deal stage history)',
+    format: 'currency',
+    higherIsBetter: true,
+    refreshCadence: 'Daily, overnight',
+    specReference: '§6 Sales',
+    compute: (input) => {
+      const scope = hubspotScope(input);
+      if (scope) return { value: null, unavailable: scope, citations: [] };
+      const stageIds = new Set(
+        input.bundle.dealStages
+          .filter((stage) => OPEN_PIPELINE_STAGES.some((name) => sameLabel(stage.label, name)))
+          .map((stage) => stage.stageId),
+      );
+      if (stageIds.size === 0) {
+        return unavailable(
+          'NO_DATA',
+          `Deal stages have not loaded, so deals cannot be narrowed to ${OPEN_PIPELINE_STAGES.join(', ')}.`,
+        );
+      }
+
+      const { endExclusive } = monthBounds(input.period.month);
+      // This month: today's stage, so the figure is the one HubSpot's own filter
+      // shows. A past month: the stage the deal was in when that month ended.
+      const today = endExclusive > new Date();
+      const lastEntryBefore = new Map<string, { stage: string; at: Date }>();
+      if (!today) {
+        for (const entry of input.bundle.stageEntries) {
+          if (entry.enteredAt >= endExclusive) continue;
+          const seen = lastEntryBefore.get(entry.dealId);
+          if (!seen || entry.enteredAt > seen.at) {
+            lastEntryBefore.set(entry.dealId, { stage: entry.stage, at: entry.enteredAt });
+          }
+        }
+      }
+
+      const labelOf = new Map(input.bundle.dealStages.map((stage) => [stage.stageId, stage.label]));
+      const byStage = new Map<string, { count: number; total: Decimal }>();
+      const open = input.bundle.deals.filter((deal) => {
+        const inScope =
+          input.isConsolidated ||
+          (deal.divisionCode !== null && input.divisions.includes(deal.divisionCode));
+        if (!inScope) return false;
+        if (deal.createdate && deal.createdate >= endExclusive) return false;
+        const stage = today ? deal.dealstage : (lastEntryBefore.get(deal.dealId)?.stage ?? deal.dealstage);
+        if (!stage || !stageIds.has(stage)) return false;
+        const label = labelOf.get(stage) ?? stage;
+        const row = byStage.get(label) ?? { count: 0, total: ZERO };
+        byStage.set(label, { count: row.count + 1, total: row.total.plus(deal.amount) });
+        return true;
+      });
+      const total = open.reduce((sum, deal) => sum.plus(deal.amount), ZERO);
+      return {
+        value: total,
+        citations: [
+          { label: 'Deals in an open stage', value: String(open.length), source: 'HubSpot' },
+          ...[...byStage.entries()].map(([label, row]) =>
+            money(`${label} (${row.count} deals)`, row.total, 'HubSpot'),
+          ),
+          money('Pipeline value', total, 'HubSpot'),
+        ],
+        components: { deals: new Decimal(open.length) },
       };
     },
   },
@@ -831,11 +1093,12 @@ const salesDefinitions: KpiDefinition[] = [
           (input.isConsolidated ||
             (entry.divisionCode !== null && input.divisions.includes(entry.divisionCode))),
       );
+      // Deals, not entries: a deal moved back into Proposal, or through two
+      // stages both named as a proposal, is one proposal sent.
+      const deals = new Set(entries.map((entry) => entry.dealId)).size;
       return {
-        value: new Decimal(entries.length),
-        citations: [
-          { label: 'Deals entering Proposal', value: String(entries.length), source: 'HubSpot' },
-        ],
+        value: new Decimal(deals),
+        citations: [{ label: 'Deals entering Proposal', value: String(deals), source: 'HubSpot' }],
       };
     },
   },
@@ -853,11 +1116,19 @@ const salesDefinitions: KpiDefinition[] = [
     compute: (input) => {
       const scope = hubspotScope(input);
       if (scope) return { value: null, unavailable: scope, citations: [] };
-      const won = dealsClosedIn(input.bundle, input.period.month, input.divisions, input.isConsolidated).filter(
-        (deal) => deal.isClosedWon && deal.createdate && deal.closedate,
+      const allWon = dealsClosedIn(input.bundle, input.period.month, input.divisions, input.isConsolidated).filter(
+        (deal) => deal.isClosedWon,
       );
+      const won = allWon.filter((deal) => deal.createdate && deal.closedate);
       if (won.length === 0) {
-        return unavailable('NO_DATA', 'No deals were won in this period, so there is no close time to average.');
+        // Two different situations, said differently: nothing was won, or deals
+        // were won but HubSpot holds no create date for any of them.
+        return unavailable(
+          'NO_DATA',
+          allWon.length === 0
+            ? 'No deals were won in this period, so there is no close time to average.'
+            : `${allWon.length} deal${allWon.length === 1 ? ' was' : 's were'} won in this period, but none has a create date in HubSpot, so a close time cannot be measured.`,
+        );
       }
       const totalDays = won.reduce((sum, deal) => {
         const days = (deal.closedate!.getTime() - deal.createdate!.getTime()) / 86_400_000;
@@ -865,7 +1136,14 @@ const salesDefinitions: KpiDefinition[] = [
       }, ZERO);
       return {
         value: safeDiv(totalDays, won.length),
-        citations: [{ label: 'Deals won', value: String(won.length), source: 'HubSpot' }],
+        citations: [
+          { label: 'Deals won', value: String(won.length), source: 'HubSpot' as const },
+          // Excluded, never counted as zero days — and said, so the average is
+          // not read as covering every win.
+          ...(allWon.length > won.length
+            ? [{ label: 'Won deals with no create date (excluded)', value: String(allWon.length - won.length), source: 'HubSpot' as const }]
+            : []),
+        ],
       };
     },
   },
@@ -886,14 +1164,21 @@ const salesDefinitions: KpiDefinition[] = [
       if (scope) return { value: null, unavailable: scope, citations: [] };
       const { period, bundle, divisions } = input;
 
-      if (!hasBudget(bundle, 'MONTHLY_BUDGET', [period.month], divisions)) {
+      const budget = budgetFor(
+        bundle,
+        preferredBudgetScenario(bundle, period.fiscalYear),
+        [period.month],
+        divisions,
+        'revenue',
+        input.isConsolidated,
+      );
+      if (budget === null) {
         return unavailable('NO_DATA', 'No budget exists for this period.');
       }
       const won = dealsClosedIn(bundle, period.month, divisions, input.isConsolidated).filter(
         (deal) => deal.isClosedWon,
       );
       const booked = won.reduce((sum, deal) => sum.plus(deal.amount), ZERO);
-      const budget = sumBudget(bundle, 'MONTHLY_BUDGET', [period.month], divisions, 'revenue');
       const qboRevenue = sumPl(bundle, period.month, divisions).revenue;
 
       return {
@@ -968,7 +1253,7 @@ const marketingDefinitions: KpiDefinition[] = [
       const spend = sumSpend(input.bundle.marketingSpend, [input.period.month], input.divisions);
       const leads = leadsIn(input.bundle, input.period.month, input.divisions, input.isConsolidated);
       if (leads.length === 0) {
-        return unavailable('NO_DATA', 'No leads were received in this period, so cost per lead is undefined.');
+        return unavailable('NO_DATA', 'No leads were received in this period, so there is no cost per lead to calculate.');
       }
       return {
         value: safeDiv(spend, leads.length),
@@ -999,7 +1284,7 @@ const marketingDefinitions: KpiDefinition[] = [
 
       const spend = sumSpend(input.bundle.marketingSpend, [input.period.month], input.divisions);
       if (spend.isZero()) {
-        return unavailable('NO_DATA', 'No marketing spend recorded in this period, so return on ad spend is undefined.');
+        return unavailable('NO_DATA', 'No marketing spend was recorded in this period, so there is no return on ad spend to calculate.');
       }
       const won = dealsClosedIn(input.bundle, input.period.month, input.divisions, input.isConsolidated).filter(
         (deal) => deal.isClosedWon,
@@ -1077,7 +1362,7 @@ const marketingDefinitions: KpiDefinition[] = [
             (contact.divisionCode !== null && input.divisions.includes(contact.divisionCode))),
       );
       if (newCustomers.length === 0) {
-        return unavailable('NO_DATA', 'No new customers were won in this period, so acquisition cost is undefined.');
+        return unavailable('NO_DATA', 'No new customers were won in this period, so there is no acquisition cost to calculate.');
       }
       return {
         value: safeDiv(spend, newCustomers.length),
@@ -1153,12 +1438,82 @@ const operationsDefinitions: KpiDefinition[] = [
 // The registry
 // ---------------------------------------------------------------------------
 
+/**
+ * Working capital — what Mario asked for by name: "This should come from the
+ * Balance Sheet." Current assets less current liabilities, from the company
+ * balance sheet at ARG Total.
+ */
+function currentPosition(bs: NonNullable<ReturnType<typeof balanceSheetFor>>) {
+  const currentAssets = bs.cash.plus(bs.accountsReceivable).plus(bs.otherCurrentAssets);
+  const currentLiabilities = bs.accountsPayable.plus(bs.ccLiability).plus(bs.otherCurrentLiabilities);
+  return { currentAssets, currentLiabilities };
+}
+
+const workingCapitalDefinitions: KpiDefinition[] = [
+  {
+    id: 'working_capital',
+    name: 'Working Capital',
+    category: 'finance',
+    definition: 'Current assets less current liabilities at month end, from the QuickBooks balance sheet.',
+    formula: '(cash + A/R + other current assets) − (A/P + credit cards + other current liabilities)',
+    sourceSystem: 'QuickBooks Online',
+    format: 'currency',
+    higherIsBetter: true,
+    refreshCadence: 'Daily while the month is open',
+    specReference: 'Client request, September 2026',
+    compute: (input) => {
+      const scope = balanceSheetScope(input);
+      if (scope) return { value: null, unavailable: scope, citations: [] };
+      const { period, bundle, divisions, isConsolidated } = input;
+      const bs = balanceSheetFor(bundle, period.month, divisions, isConsolidated);
+      if (!bs) return unavailable('NO_DATA', 'No balance sheet loaded for this period.');
+      const { currentAssets, currentLiabilities } = currentPosition(bs);
+      return {
+        value: currentAssets.minus(currentLiabilities),
+        citations: [
+          money('Current assets', currentAssets, 'QBO', period.month),
+          money('Current liabilities', currentLiabilities, 'QBO', period.month),
+        ],
+        components: { currentAssets, currentLiabilities },
+      };
+    },
+  },
+  {
+    id: 'current_ratio',
+    name: 'Current Ratio',
+    category: 'finance',
+    definition: 'Current assets divided by current liabilities. Above 1.0× means short-term obligations are covered.',
+    formula: 'current assets ÷ current liabilities',
+    sourceSystem: 'QuickBooks Online',
+    format: 'multiple',
+    higherIsBetter: true,
+    refreshCadence: 'Daily while the month is open',
+    specReference: 'Client request, September 2026',
+    compute: (input) => {
+      const scope = balanceSheetScope(input);
+      if (scope) return { value: null, unavailable: scope, citations: [] };
+      const { period, bundle, divisions, isConsolidated } = input;
+      const bs = balanceSheetFor(bundle, period.month, divisions, isConsolidated);
+      if (!bs) return unavailable('NO_DATA', 'No balance sheet loaded for this period.');
+      const { currentAssets, currentLiabilities } = currentPosition(bs);
+      return {
+        value: safeDiv(currentAssets, currentLiabilities),
+        citations: [
+          money('Current assets', currentAssets, 'QBO', period.month),
+          money('Current liabilities', currentLiabilities, 'QBO', period.month),
+        ],
+      };
+    },
+  },
+];
+
 export const KPI_REGISTRY: KpiDefinition[] = [
   ...baseDefinitions,
   ...ratioDefinitions,
   ...financeDefinitions,
   ...additionalRunRates,
   cashPosition,
+  ...workingCapitalDefinitions,
   ...salesDefinitions,
   ...marketingDefinitions,
   ...operationsDefinitions,

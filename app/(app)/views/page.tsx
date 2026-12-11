@@ -1,3 +1,4 @@
+import { requirePage } from '@/lib/auth/access';
 import type { Metadata } from 'next';
 import { getDb } from '@/lib/db/client';
 import { loadDashboardContext, type SearchParams } from '@/lib/dashboards/context';
@@ -27,6 +28,7 @@ export default async function ViewsPage({
 }: {
   searchParams: Promise<SearchParams>;
 }) {
+  await requirePage('views');
   const context = await loadDashboardContext(await searchParams);
   const db = await getDb();
   const views = await listViews(db, context.user);
@@ -55,7 +57,12 @@ export default async function ViewsPage({
         <ViewBuilder
           month={context.session.period.month}
           fields={{
-            stages: tally((deal) => deal.dealstage ?? 'Not recorded'),
+            stages: tally((deal) =>
+              deal.dealstage
+                ? (context.session.bundle.dealStages.find((stage) => stage.stageId === deal.dealstage)?.label ??
+                  deal.dealstage)
+                : 'Not recorded',
+            ),
             owners: tally((deal) => deal.ownerName ?? 'Unassigned'),
             sources: tally((deal) => deal.sourceLabel ?? 'Not recorded'),
           }}

@@ -13,11 +13,12 @@ import { eq } from 'drizzle-orm';
 import { SignJWT, jwtVerify } from 'jose';
 import { getDb } from '@/lib/db/client';
 import { sessions, users, userDivisionAccess } from '@/lib/db/schema';
+import { effectiveAccess, type PageId } from './pages';
 
 const COOKIE_NAME = 'arg_session';
 const SESSION_DAYS = 7;
 
-export type Role = 'ADMIN' | 'CFO' | 'EXECUTIVE' | 'DIVISION_MANAGER' | 'VIEWER';
+export type Role = 'ADMIN' | 'CFO' | 'EXECUTIVE' | 'DIVISION_MANAGER' | 'VIEWER' | 'SALES';
 
 export interface SessionUser {
   id: string;
@@ -28,7 +29,17 @@ export interface SessionUser {
   canViewConsolidated: boolean;
   /** Division codes this user is entitled to. Empty when consolidated. */
   divisionCodes: string[];
+  /**
+   * The dashboards this user may open (lib/auth/pages.ts). Always set for a
+   * signed-in person; absent only on system users (the nightly refresh, seed,
+   * tests), which see everything. Read it through userPages().
+   */
+  pages?: PageId[];
+  /** May any QuickBooks figure reach this user? Read it through seesFinancials(). */
+  canViewFinancials?: boolean;
 }
+
+export { userPages, seesFinancials } from './pages';
 
 /**
  * Signing key for the session token.
@@ -148,6 +159,7 @@ export async function getSessionUser(): Promise<SessionUser | null> {
     .from(userDivisionAccess)
     .where(eq(userDivisionAccess.userId, user.id));
 
+  const { pages, financials } = effectiveAccess(user.role as Role, user.pageAccess, user.canViewFinancials);
   return {
     id: user.id,
     email: user.email,
@@ -155,6 +167,8 @@ export async function getSessionUser(): Promise<SessionUser | null> {
     role: user.role as Role,
     canViewConsolidated: user.canViewConsolidated,
     divisionCodes: access.map((a) => a.divisionCode),
+    pages,
+    canViewFinancials: financials,
   };
 }
 

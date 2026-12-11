@@ -3,6 +3,15 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { CircleCheck, KeyRound, Loader2, ShieldCheck, UserPlus, X } from 'lucide-react';
+import {
+  PAGES,
+  ROLE_DESCRIPTIONS,
+  ROLE_LABELS,
+  dataFromPages,
+  effectiveAccess,
+  roleDefaults,
+  type AccessRole,
+} from '@/lib/auth/pages';
 
 /**
  * People and access.
@@ -22,15 +31,25 @@ export interface ManagedUser {
   divisions: string[];
   isActive: boolean;
   lastLoginAt: string | null;
+  /** Dashboards chosen for this person; null = the role's default. */
+  pageAccess: string[] | null;
+  /** QuickBooks figures allowed; null = the role's default. */
+  canViewFinancials: boolean | null;
 }
 
-const ROLES = [
-  { id: 'ADMIN', label: 'Administrator', hint: 'Everything, including people, mappings and ingestion' },
-  { id: 'CFO', label: 'CFO', hint: 'Closes periods, locks forecasts, signs the narrative' },
-  { id: 'EXECUTIVE', label: 'Executive', hint: 'Reads everything; changes nothing' },
-  { id: 'DIVISION_MANAGER', label: 'Division manager', hint: 'Scoped to their divisions; may lock a forecast' },
-  { id: 'VIEWER', label: 'Viewer', hint: 'Read-only, scoped' },
-];
+const ROLES = (Object.keys(ROLE_LABELS) as AccessRole[]).map((id) => ({
+  id,
+  label: ROLE_LABELS[id],
+  hint: ROLE_DESCRIPTIONS[id],
+}));
+
+/** What a person can open, in words, for the list. */
+function accessSummary(user: Pick<ManagedUser, 'role' | 'pageAccess' | 'canViewFinancials'>): string {
+  const { pages } = effectiveAccess(user.role as AccessRole, user.pageAccess, user.canViewFinancials);
+  const names = PAGES.filter((page) => pages.includes(page.id)).map((page) => page.label);
+  const list = names.length === PAGES.length ? 'Every dashboard' : names.join(', ') || 'No dashboards';
+  return `${list}${PAGES.some((page) => page.financial && pages.includes(page.id)) ? '' : ' · no QuickBooks data'}`;
+}
 
 export function UserManager({
   users,
@@ -95,7 +114,7 @@ export function UserManager({
         <table className="w-full min-w-max border-collapse text-[12px]">
           <thead>
             <tr>
-              {['Person', 'Role', 'Sees', 'Status', 'Last signed in', ''].map((h) => (
+              {['Person', 'Role', 'Sees', 'Dashboards', 'Status', 'Last signed in', ''].map((h) => (
                 <th key={h}
                     className="whitespace-nowrap border-b px-3 py-2 text-left text-[10.5px] font-semibold uppercase tracking-[0.06em]"
                     style={{ borderColor: 'var(--border)', color: 'var(--text-muted)' }}>
@@ -118,6 +137,9 @@ export function UserManager({
                     administrator what this person can actually open. */}
                 <td className="border-b px-3 py-2 text-[var(--text-secondary)]" style={{ borderColor: 'var(--border)' }}>
                   {user.canViewConsolidated ? 'All divisions, incl. ARG Total' : user.divisions.join(', ') || '— nothing'}
+                </td>
+                <td className="max-w-[320px] border-b px-3 py-2 text-[11.5px] text-[var(--text-secondary)]" style={{ borderColor: 'var(--border)' }}>
+                  {accessSummary(user)}
                 </td>
                 <td className="border-b px-3 py-2" style={{ borderColor: 'var(--border)' }}>
                   <span className="rounded-full px-2 py-0.5 text-[10px] font-medium"
@@ -234,6 +256,85 @@ function ScopeFields({
   );
 }
 
+/**
+ * Which dashboards one person may open. Westport, December 2026: "assign
+ * users by roles", then "let the dashboards access decide by admin … if they
+ * want to give revenue mix dashboard access they cannot so fix it". The role
+ * fills in a starting set; any dashboard can be ticked on or off for any role,
+ * and the QuickBooks data behind each ticked dashboard comes with it.
+ */
+function DashboardFields({
+  role,
+  pages,
+  setPages,
+  financials,
+}: {
+  role: string;
+  /** null = the role's dashboards. */
+  pages: string[] | null;
+  setPages: (v: string[] | null) => void;
+  /** The earlier QuickBooks switch, honoured only while the role's dashboards are used. */
+  financials: boolean | null;
+}) {
+  const defaults = roleDefaults(role as AccessRole);
+  const effective = effectiveAccess(role as AccessRole, pages, financials);
+  const custom = pages !== null;
+  const shown = effective.pages as string[];
+  const data = dataFromPages(effective.pages);
+  const toggle = (id: string) => {
+    const base = custom ? shown : [...shown];
+    setPages(base.includes(id) ? base.filter((entry) => entry !== id) : [...base, id]);
+  };
+  return (
+    <div className="space-y-2 rounded-[var(--radius)] border p-2.5" style={{ borderColor: 'var(--border)' }}>
+      <p className="text-[11.5px] font-medium">Dashboards</p>
+      <label className="flex cursor-pointer items-center gap-2 text-[11.5px]">
+        <input type="checkbox" checked={!custom} onChange={(e) => setPages(e.target.checked ? null : [...shown])} />
+        Use the role&rsquo;s dashboards
+        <span className="text-[var(--text-muted)]">({ROLE_LABELS[role as AccessRole] ?? role})</span>
+      </label>
+      <p className="text-[10.5px] text-[var(--text-muted)]">
+        Click a dashboard to give or take it away — for any role. {defaults.pages.length < PAGES.length ? 'The role starts with the highlighted ones.' : ''}
+      </p>
+      <div className="flex flex-wrap gap-1.5">
+        {PAGES.map((page) => {
+          const on = shown.includes(page.id);
+          return (
+            <button
+              key={page.id}
+              type="button"
+              aria-pressed={on}
+              title={page.description}
+              onClick={() => toggle(page.id)}
+              className="rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors"
+              style={{
+                borderColor: on ? 'var(--text-primary)' : 'var(--border)',
+                background: on ? 'var(--surface-2)' : 'transparent',
+                color: on ? 'var(--text-primary)' : 'var(--text-muted)',
+              }}
+            >
+              {on ? '✓ ' : ''}
+              {page.label}
+              {page.financial ? <span className="ml-1 text-[9.5px] font-normal text-[var(--text-muted)]">QB</span> : null}
+            </button>
+          );
+        })}
+      </div>
+      <p className="text-[10.5px] leading-relaxed text-[var(--text-muted)]">
+        QuickBooks data comes only with the dashboards marked QB, everywhere — custom dashboards, exports and the
+        assistant: Executive, Finance or Forecast bring the P&amp;L, balance sheet and cash; Revenue mix brings revenue
+        by customer; Account billing brings what QuickBooks billed each account (and the Billed column beside HubSpot deals).
+      </p>
+      <p className="text-[11px] text-[var(--text-secondary)]">
+        Will see: <span className="font-medium">{accessSummary({ role, pageAccess: pages, canViewFinancials: financials })}</span>
+        <span className="block text-[10.5px] text-[var(--text-muted)]">
+          QuickBooks P&amp;L: {data.pl ? 'yes' : 'no'} · Revenue mix: {data.revenueMix ? 'yes' : 'no'} · Billing: {data.billing ? 'yes' : 'no'}
+        </span>
+      </p>
+    </div>
+  );
+}
+
 function AddPanel({ divisions, busy, onCancel, onSave }: {
   divisions: Array<{ divisionCode: string; divisionName: string }>;
   busy: boolean;
@@ -246,6 +347,7 @@ function AddPanel({ divisions, busy, onCancel, onSave }: {
   const [role, setRole] = useState('VIEWER');
   const [canViewConsolidated, setCanViewConsolidated] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
+  const [pages, setPages] = useState<string[] | null>(null);
 
   return (
     <div className="rounded-[var(--radius)] border p-3" style={{ borderColor: 'var(--border)' }}>
@@ -263,7 +365,12 @@ function AddPanel({ divisions, busy, onCancel, onSave }: {
                hint="At least 12 characters. Share it with them directly; they can change it later." />
         <label className="block">
           <span className="mb-1 block text-[11px] text-[var(--text-secondary)]">Role</span>
-          <select value={role} onChange={(e) => setRole(e.target.value)}
+          <select value={role}
+                  onChange={(e) => {
+                    setRole(e.target.value);
+                    // A sales person sees every division's deals by default.
+                    if (e.target.value === 'SALES') setCanViewConsolidated(true);
+                  }}
                   className="w-full rounded-[5px] border px-2 py-1.5 text-[11.5px] outline-none"
                   style={{ borderColor: 'var(--border)', background: 'var(--surface-2)' }}>
             {ROLES.map((r) => <option key={r.id} value={r.id}>{r.label}</option>)}
@@ -279,8 +386,14 @@ function AddPanel({ divisions, busy, onCancel, onSave }: {
                      selected={selected} setSelected={setSelected} divisions={divisions} />
       </div>
 
+      <div className="mt-3">
+        <DashboardFields role={role} pages={pages} setPages={setPages} financials={null} />
+      </div>
+
       <button type="button" disabled={busy}
-              onClick={() => onSave({ name, email, password, role, canViewConsolidated, divisions: selected })}
+              onClick={() =>
+                onSave({ name, email, password, role, canViewConsolidated, divisions: selected, pages, canViewFinancials: null })
+              }
               className="mt-3 flex items-center gap-1.5 rounded-[5px] border px-2.5 py-1 text-[11.5px] font-medium disabled:opacity-50"
               style={{ borderColor: 'var(--border)' }}>
         {busy ? <Loader2 size={12} className="animate-spin" aria-hidden /> : <UserPlus size={12} aria-hidden />}
@@ -302,6 +415,9 @@ function EditPanel({ user, divisions, isSelf, busy, onCancel, onSave }: {
   const [canViewConsolidated, setCanViewConsolidated] = useState(user.canViewConsolidated);
   const [selected, setSelected] = useState<string[]>(user.divisions);
   const [password, setPassword] = useState('');
+  const [pages, setPages] = useState<string[] | null>(user.pageAccess);
+  // The earlier QuickBooks switch: cleared once dashboards are chosen one by one.
+  const financials = user.canViewFinancials;
 
   return (
     <div className="mt-3 rounded-[var(--radius)] border p-3" style={{ borderColor: 'var(--border)' }}>
@@ -334,6 +450,10 @@ function EditPanel({ user, divisions, isSelf, busy, onCancel, onSave }: {
                      selected={selected} setSelected={setSelected} divisions={divisions} />
       </div>
 
+      <div className="mt-3">
+        <DashboardFields role={role} pages={pages} setPages={setPages} financials={pages ? null : financials} />
+      </div>
+
       <div className="mt-3 max-w-xs">
         <Input label="Reset password (optional)" value={password} onChange={setPassword} type="password"
                hint="Leave blank to keep the current one." />
@@ -341,7 +461,16 @@ function EditPanel({ user, divisions, isSelf, busy, onCancel, onSave }: {
 
       <div className="mt-3 flex flex-wrap gap-2">
         <button type="button" disabled={busy}
-                onClick={() => onSave({ role, canViewConsolidated, divisions: selected, ...(password ? { password } : {}) })}
+                onClick={() =>
+                  onSave({
+                    role,
+                    canViewConsolidated,
+                    divisions: selected,
+                    pages: pages ?? 'default',
+                    canViewFinancials: pages ? 'default' : (financials ?? 'default'),
+                    ...(password ? { password } : {}),
+                  })
+                }
                 className="flex items-center gap-1.5 rounded-[5px] border px-2.5 py-1 text-[11.5px] font-medium disabled:opacity-50"
                 style={{ borderColor: 'var(--border)' }}>
           {busy ? <Loader2 size={12} className="animate-spin" aria-hidden /> : <KeyRound size={12} aria-hidden />}

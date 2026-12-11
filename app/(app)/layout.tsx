@@ -1,6 +1,7 @@
 import { Suspense } from 'react';
 import { redirect } from 'next/navigation';
 import { getSessionUser } from '@/lib/auth/session';
+import { seesFinancials, userPages } from '@/lib/auth/pages';
 import { getDb } from '@/lib/db/client';
 import { canSeeConsolidated, scopeDivisions } from '@/lib/auth/scope';
 import { loadShellData } from '@/lib/dashboards/shell';
@@ -27,9 +28,14 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   const shell = await loadShellData(visible, canSeeConsolidated(user, allDivisions));
 
   return (
-    <div className="flex min-h-dvh">
-      <Suspense fallback={<div className="w-[208px] shrink-0" />}>
-        <Sidebar userName={user.name} userRole={user.role} />
+    <div className="flex min-h-dvh flex-col md:flex-row">
+      <Suspense fallback={<div className="hidden w-[208px] shrink-0 md:block" />}>
+        <Sidebar
+          userName={user.name}
+          userRole={user.role}
+          pages={userPages(user)}
+          showAdmin={seesFinancials(user)}
+        />
       </Suspense>
 
       <div className="flex min-w-0 flex-1 flex-col">
@@ -38,7 +44,7 @@ export default async function AppLayout({ children }: { children: React.ReactNod
         </Suspense>
 
         {/* Bottom padding clears the floating assistant launcher. */}
-        <main className="min-w-0 flex-1 px-6 pb-24 pt-5">{children}</main>
+        <main className="min-w-0 flex-1 px-4 pb-24 pt-5 md:px-6">{children}</main>
       </div>
 
       {/*

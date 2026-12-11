@@ -5,11 +5,29 @@ import { can } from '@/lib/auth/scope';
 import { getDb } from '@/lib/db/client';
 import * as t from '@/lib/db/schema';
 import { hashPassword } from '@/lib/auth/password';
+import { PAGE_IDS } from '@/lib/auth/pages';
 
 export const dynamic = 'force-dynamic';
 
-type Role = 'ADMIN' | 'CFO' | 'EXECUTIVE' | 'DIVISION_MANAGER' | 'VIEWER';
-const ROLES: Role[] = ['ADMIN', 'CFO', 'EXECUTIVE', 'DIVISION_MANAGER', 'VIEWER'];
+type Role = 'ADMIN' | 'CFO' | 'EXECUTIVE' | 'DIVISION_MANAGER' | 'VIEWER' | 'SALES';
+const ROLES: Role[] = ['ADMIN', 'CFO', 'EXECUTIVE', 'DIVISION_MANAGER', 'VIEWER', 'SALES'];
+
+/**
+ * The dashboards chosen for a person. `null` (or "role default") keeps the
+ * role's set; a list keeps only the known pages in it.
+ */
+function normalisePages(input: unknown): string[] | null | undefined {
+  if (input === undefined) return undefined;
+  if (input === null || input === 'default') return null;
+  return Array.isArray(input) ? PAGE_IDS.filter((id) => input.map(String).includes(id)) : undefined;
+}
+
+/** true / false, or null for the role's default. */
+function normaliseFinancials(input: unknown): boolean | null | undefined {
+  if (input === undefined) return undefined;
+  if (input === null || input === 'default') return null;
+  return Boolean(input);
+}
 
 /**
  * User administration — "super admin and delegation/access" from the notes.
@@ -56,6 +74,7 @@ export async function POST(request: Request) {
   let body: {
     email?: string; name?: string; role?: string; password?: string;
     canViewConsolidated?: boolean; divisions?: string[];
+    pages?: string[] | null; canViewFinancials?: boolean | null;
   };
   try {
     body = (await request.json()) as typeof body;
@@ -90,7 +109,15 @@ export async function POST(request: Request) {
   try {
     [created] = await db
       .insert(t.users)
-      .values({ email, name, role, canViewConsolidated, passwordHash: await hashPassword(password) })
+      .values({
+        email,
+        name,
+        role,
+        canViewConsolidated,
+        passwordHash: await hashPassword(password),
+        pageAccess: normalisePages(body.pages) ?? null,
+        canViewFinancials: normaliseFinancials(body.canViewFinancials) ?? null,
+      })
       .returning();
   } catch {
     return NextResponse.json({ ok: false, error: 'Someone already uses that email address.' });
@@ -108,7 +135,14 @@ export async function POST(request: Request) {
     action: 'USER_CREATED',
     entity: 'users',
     entityId: created!.id,
-    detail: { email, role, canViewConsolidated, divisions },
+    detail: {
+      email,
+      role,
+      canViewConsolidated,
+      divisions,
+      pages: normalisePages(body.pages) ?? 'role default',
+      canViewFinancials: normaliseFinancials(body.canViewFinancials) ?? 'role default',
+    },
   });
 
   return NextResponse.json({ ok: true });
@@ -121,6 +155,7 @@ export async function PATCH(request: Request) {
   let body: {
     userId?: string; role?: string; isActive?: boolean;
     canViewConsolidated?: boolean; divisions?: string[]; password?: string;
+    pages?: string[] | null | 'default'; canViewFinancials?: boolean | null | 'default';
   };
   try {
     body = (await request.json()) as typeof body;
@@ -183,6 +218,10 @@ export async function PATCH(request: Request) {
       role: nextRole,
       isActive: nextActive,
       canViewConsolidated,
+      ...(normalisePages(body.pages) !== undefined ? { pageAccess: normalisePages(body.pages) } : {}),
+      ...(normaliseFinancials(body.canViewFinancials) !== undefined
+        ? { canViewFinancials: normaliseFinancials(body.canViewFinancials) }
+        : {}),
       ...(body.password && body.password.length >= 12
         ? { passwordHash: await hashPassword(body.password) }
         : {}),
@@ -207,6 +246,9 @@ export async function PATCH(request: Request) {
     detail: {
       role: nextRole, isActive: nextActive, canViewConsolidated,
       divisions: body.divisions === undefined ? 'unchanged' : divisions,
+      pages: body.pages === undefined ? 'unchanged' : (normalisePages(body.pages) ?? 'role default'),
+      canViewFinancials:
+        body.canViewFinancials === undefined ? 'unchanged' : (normaliseFinancials(body.canViewFinancials) ?? 'role default'),
       passwordReset: Boolean(body.password),
     },
   });
