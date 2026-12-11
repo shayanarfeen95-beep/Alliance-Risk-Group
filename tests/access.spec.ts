@@ -5,14 +5,17 @@
  * sales) with limited access … we are not able to remove the Finance piece.
  * We want to be able to assign users by roles." And from the checkpoint: sales
  * views for Chris Meyer and Mike "without seeing QuickBooks financial data".
- * Pinned here: what each role opens by default, that a person's own choice
- * wins, that no financial page survives without financial access, and that a
+ * Then: "let the dashboards access decide by admin … if they want to give
+ * revenue mix dashboard access they cannot so fix it."
+ * Pinned here: what each role opens by default, that the administrator's
+ * choice of dashboards is the whole decision (a Sales person given Revenue mix
+ * gets it), that QuickBooks data follows exactly those dashboards, and that a
  * Sales user's session and assistant carry no QuickBooks figure at all.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createTestDb, type TestDb } from './helpers/db';
 import { seedDatabase } from '@/lib/seed/load';
-import { effectiveAccess, homePath, PAGE_IDS, roleDefaults } from '@/lib/auth/pages';
+import { dataFromPages, effectiveAccess, homePath, PAGE_IDS, roleDefaults, seesBilling, seesFinancials, seesRevenueMix } from '@/lib/auth/pages';
 import { openSemanticSession, resolveKpi } from '@/lib/semantic/resolve';
 import { toolsFor, toolByName } from '@/lib/ai/tools';
 import { buildSystemPrompt } from '@/lib/ai/prompt';
@@ -61,9 +64,27 @@ describe('what each role opens', () => {
     expect(effectiveAccess('VIEWER', ['finance', 'sales'], null).pages).toEqual(['finance', 'sales']);
   });
 
-  it('never leaves a financial page open without financial access', () => {
-    const access = effectiveAccess('EXECUTIVE', ['executive', 'finance', 'sales'], false);
-    expect(access.pages).toEqual(['sales']);
+  it('gives a Sales person Revenue mix when the administrator ticks it', () => {
+    const chosen = [...roleDefaults('SALES').pages, 'revenue_mix'];
+    const access = effectiveAccess('SALES', chosen, null);
+    expect(access.pages).toContain('revenue_mix');
+    // Revenue mix brings revenue by customer, not the P&L.
+    expect(access.financials).toBe(false);
+    expect(dataFromPages(access.pages)).toEqual({ pl: false, revenueMix: true, billing: false });
+  });
+
+  it('opens the P&L data exactly when a P&L dashboard is chosen, for any role', () => {
+    expect(effectiveAccess('SALES', ['sales', 'finance'], null).financials).toBe(true);
+    expect(effectiveAccess('EXECUTIVE', ['sales', 'revenue_mix'], null).financials).toBe(false);
+    // A chosen list wins over the earlier QuickBooks switch.
+    expect(effectiveAccess('EXECUTIVE', ['executive', 'finance', 'sales'], false).pages).toEqual(['executive', 'finance', 'sales']);
+  });
+
+  it('keeps an earlier "no QuickBooks" setting for someone still on the role default', () => {
+    const access = effectiveAccess('EXECUTIVE', null, false);
+    expect(access.financials).toBe(false);
+    expect(access.pages).not.toContain('finance');
+    expect(access.pages).not.toContain('revenue_mix');
   });
 
   it('sends a person with no dashboards to a page that says so', () => {
@@ -88,7 +109,7 @@ describe('a Sales user, end to end', () => {
   });
 
   it('is offered no QuickBooks tool, and cannot call one by name', () => {
-    const sales = person({ canViewFinancials: false });
+    const sales = person({ pages: roleDefaults('SALES').pages, canViewFinancials: false });
     const names = toolsFor(sales).map((tool) => tool.name);
     for (const name of ['get_pl_statement', 'get_finance_overview', 'get_revenue_mix', 'get_account_billing', 'read_sharepoint_document']) {
       expect(names).not.toContain(name);
@@ -99,9 +120,37 @@ describe('a Sales user, end to end', () => {
   });
 
   it('is told plainly, in the assistant, that QuickBooks figures are outside their access', async () => {
-    const sales = person({ canViewFinancials: false });
+    const sales = person({ pages: roleDefaults('SALES').pages, canViewFinancials: false });
     const session = await openSemanticSession(harness.db, sales, month as never);
     const prompt = buildSystemPrompt(sales, session, { page: 'sales', division: null } as never);
-    expect(prompt).toMatch(/no QuickBooks financial data/);
+    expect(prompt).toMatch(/P&L, balance sheet, cash and budget \(no/);
+    expect(prompt).toMatch(/revenue mix \(no\)/);
+  });
+});
+
+describe('a Sales user given the Revenue mix dashboard', () => {
+  const pages = [...roleDefaults('SALES').pages, 'revenue_mix'] as SessionUser['pages'];
+  const salesWithMix = () => {
+    const access = effectiveAccess('SALES', pages as string[], null);
+    return person({ pages: access.pages, canViewFinancials: access.financials });
+  };
+
+  it('may read the revenue mix, but not the P&L or billing', () => {
+    const user = salesWithMix();
+    expect(seesRevenueMix(user)).toBe(true);
+    expect(seesFinancials(user)).toBe(false);
+    expect(seesBilling(user)).toBe(false);
+  });
+
+  it('gets the revenue mix tool in the assistant, and still no P&L tool', () => {
+    const names = toolsFor(salesWithMix()).map((tool) => tool.name);
+    expect(names).toContain('get_revenue_mix');
+    expect(names).not.toContain('get_pl_statement');
+    expect(names).not.toContain('get_account_billing');
+  });
+
+  it('still has no QuickBooks P&L in their session', async () => {
+    const session = await openSemanticSession(harness.db, salesWithMix(), month as never);
+    expect(session.bundle.pl.size).toBe(0);
   });
 });

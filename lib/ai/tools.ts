@@ -5,7 +5,7 @@ import type { Database } from '@/lib/db/client';
 import * as t from '@/lib/db/schema';
 import { can } from '@/lib/auth/scope';
 import type { SessionUser } from '@/lib/auth/session';
-import { seesFinancials } from '@/lib/auth/pages';
+import { seesBilling, seesFinancials, seesRevenueMix } from '@/lib/auth/pages';
 import { formatMonth, monthRange, addMonths, type MonthKey } from '@/lib/semantic/periods';
 import { KPI_REGISTRY, getKpiDefinition, isSpecKpi, preferredBudgetScenario } from '@/lib/semantic/registry';
 import { openSemanticSession, resolveKpi, scopeFor, scopeLabel, CONSOLIDATED_CODE, type SemanticSession } from '@/lib/semantic/resolve';
@@ -902,7 +902,23 @@ const getFinanceOverview: ToolDefinition = {
               currentLiabilities: money(model.workingCapital.currentLiabilities),
               currentRatio: formatNumber(model.workingCapital.currentRatio, 'multiple'),
               cash: money(model.workingCapital.cash),
-              daysSalesOutstanding: formatNumber(model.workingCapital.dso, 'days'),
+              daysSalesOutstanding: (() => {
+                const show = (f: typeof model.dso.monthly) =>
+                  f.value === null
+                    ? `N/A (${f.unavailable ?? 'not available'})`
+                    : `${formatNumber(f.value, 'days')} = ${money(f.ar)} A/R ÷ ${money(f.sales)} sales × ${f.days} days (${f.months})`;
+                return {
+                  monthly: show(model.dso.monthly),
+                  rolling3Months: show(model.dso.rolling3m),
+                  monthlyOnAverageAr: show(model.dso.monthlyAvgAr),
+                  rolling3MonthsOnAverageAr: show(model.dso.rolling3mAvgAr),
+                  trend12Months: model.dso.trend.map((row) => ({
+                    month: row.xLabel,
+                    monthly: row.monthly === null ? 'N/A' : formatNumber(row.monthly, 'days'),
+                    rolling3m: row.rolling3m === null ? 'N/A' : formatNumber(row.rolling3m, 'days'),
+                  })),
+                };
+              })(),
               daysPayableOutstanding: formatNumber(model.workingCapital.dpo, 'days'),
               cashConversionCycle: formatNumber(model.workingCapital.ccc, 'days'),
               cashRunwayMonths: formatNumber(model.workingCapital.runwaySingleMonth, 'months'),
@@ -919,6 +935,14 @@ const getFinanceOverview: ToolDefinition = {
               asOf: model.aging.ar.asOf,
               over60Days: `${money(model.aging.ar.over60)} (${pct(model.aging.ar.total ? model.aging.ar.over60 / model.aging.ar.total : null)})`,
               buckets: model.aging.ar.buckets.map((b) => ({ bucket: b.label, amount: money(b.amount), share: pct(b.share) })),
+              byMonth: model.aging.arHistory.map((row) => ({
+                month: row.xLabel,
+                current: money(row.current as number),
+                days1to30: money(row['1_30'] as number),
+                days31to60: money(row['31_60'] as number),
+                days61to90: money(row['61_90'] as number),
+                over90: money(row.over_90 as number),
+              })),
             }
           : 'No open invoices loaded.',
         payables: model.aging.ap
@@ -2130,10 +2154,13 @@ export const AGENT_TOOLS: ToolDefinition[] = [
 ];
 
 /**
- * Tools that read QuickBooks figures. Never offered to — and never run for — a
- * person without financial access (lib/auth/pages.ts), whatever they ask. Their
- * semantic session holds no QuickBooks facts either, so the KPI tools that stay
- * read those KPIs as unavailable rather than inventing them.
+ * Tools that read QuickBooks figures, and the dashboard each one belongs to.
+ * Never offered to — and never run for — a person whose dashboards
+ * (lib/auth/pages.ts) do not include it, whatever they ask: revenue mix comes
+ * with the Revenue mix dashboard, billing with Account billing, and the rest
+ * with the P&L dashboards. Without a P&L dashboard their semantic session holds
+ * no QuickBooks facts either, so the KPI tools that stay read those KPIs as
+ * unavailable rather than inventing them.
  */
 const FINANCIAL_TOOLS = new Set([
   'get_pl_statement',
@@ -2141,8 +2168,6 @@ const FINANCIAL_TOOLS = new Set([
   'explain_figure',
   'get_variance_drivers',
   'get_recon_status',
-  'get_account_billing',
-  'get_revenue_mix',
   'list_sharepoint_documents',
   'read_sharepoint_document',
   'propose_sharepoint_plan_load',
@@ -2151,15 +2176,21 @@ const FINANCIAL_TOOLS = new Set([
   'get_data_provenance',
 ]);
 
-/** The tools this person may use. */
-export function toolsFor(user: Pick<SessionUser, 'canViewFinancials'>): ToolDefinition[] {
-  return seesFinancials(user) ? AGENT_TOOLS : AGENT_TOOLS.filter((tool) => !FINANCIAL_TOOLS.has(tool.name));
+type AccessHolder = Pick<SessionUser, 'canViewFinancials' | 'pages'>;
+
+function mayUse(tool: ToolDefinition, user: AccessHolder): boolean {
+  if (tool.name === 'get_revenue_mix') return seesRevenueMix(user);
+  if (tool.name === 'get_account_billing') return seesBilling(user);
+  if (FINANCIAL_TOOLS.has(tool.name)) return seesFinancials(user);
+  return true;
 }
 
-export function toolByName(
-  name: string,
-  user?: Pick<SessionUser, 'canViewFinancials'>,
-): ToolDefinition | undefined {
+/** The tools this person may use. */
+export function toolsFor(user: AccessHolder): ToolDefinition[] {
+  return AGENT_TOOLS.filter((tool) => mayUse(tool, user));
+}
+
+export function toolByName(name: string, user?: AccessHolder): ToolDefinition | undefined {
   return (user ? toolsFor(user) : AGENT_TOOLS).find((tool) => tool.name === name);
 }
 

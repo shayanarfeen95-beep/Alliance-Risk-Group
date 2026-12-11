@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { ArrowLeft, Copy, Pencil, Sparkles, Trash2 } from 'lucide-react';
 import { getDb } from '@/lib/db/client';
-import { seesFinancials } from '@/lib/auth/pages';
+import { seesFinancials, seesRevenueMix } from '@/lib/auth/pages';
 import { loadDashboardContext, type SearchParams } from '@/lib/dashboards/context';
 import { monthsInRange } from '@/lib/dashboards/range';
 import { KPI_REGISTRY } from '@/lib/semantic/registry';
@@ -175,7 +175,7 @@ export default async function CustomDashboardPage({
             sources,
             linesOfBusiness: lobs,
             pipelines,
-            financial: seesFinancials(user),
+            access: { pl: seesFinancials(user), revenueMix: seesRevenueMix(user) },
           }}
         />
       ) : null}

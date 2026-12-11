@@ -1,5 +1,5 @@
 import { requirePage } from '@/lib/auth/access';
-import { seesFinancials } from '@/lib/auth/pages';
+import { seesBilling } from '@/lib/auth/pages';
 import type { Metadata } from 'next';
 import { loadDashboardContext, type SearchParams } from '@/lib/dashboards/context';
 import { loadHubspotDashboard } from '@/lib/dashboards/hubspot';
@@ -124,9 +124,9 @@ export default async function HubspotPage({
   // comparison as the Account billing page; invoices from January of last
   // year, the first QuickBooks billing pull's horizon.
   const billingHorizon = new Date(Date.UTC(new Date().getUTCFullYear() - 1, 0, 1));
-  // QuickBooks billing only for those who may see QuickBooks figures; without
-  // it the Billed column and the deal panel's billing are simply not drawn.
-  const billing = !seesFinancials(viewer)
+  // QuickBooks billing only for those given the Account billing dashboard;
+  // without it the Billed column and the deal panel's billing are not drawn.
+  const billing = !seesBilling(viewer)
     ? null
     : await loadAccountBilling(await getDb(), scope.session, {
     wonFrom: new Date(Date.UTC(2000, 0, 1)),

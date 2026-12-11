@@ -1,7 +1,7 @@
 import 'server-only';
 import { redirect } from 'next/navigation';
 import { getSessionUser, seesFinancials, userPages, type SessionUser } from './session';
-import { homePath, type PageId } from './pages';
+import { homePath, seesRevenueMix, type PageId } from './pages';
 
 /**
  * The guard at the top of every dashboard page. A person who may not open the
@@ -14,11 +14,20 @@ export async function requirePage(page: PageId): Promise<SessionUser> {
   return user;
 }
 
-/** For API routes that hand out QuickBooks figures (exports, templates). */
+/** For API routes that hand out the QuickBooks P&L (exports, templates). */
 export function deniesFinancials(user: SessionUser | null): Response | null {
   if (!user) return new Response('Your session has expired.', { status: 401 });
   if (!seesFinancials(user)) {
-    return new Response('Your access does not include QuickBooks financial data.', { status: 403 });
+    return new Response('Your access does not include the QuickBooks P&L (the Finance dashboard).', { status: 403 });
+  }
+  return null;
+}
+
+/** For the revenue mix export: open to whoever has the Revenue mix dashboard. */
+export function deniesRevenueMix(user: SessionUser | null): Response | null {
+  if (!user) return new Response('Your session has expired.', { status: 401 });
+  if (!seesRevenueMix(user)) {
+    return new Response('Your access does not include the Revenue mix dashboard.', { status: 403 });
   }
   return null;
 }

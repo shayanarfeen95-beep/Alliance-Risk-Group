@@ -2,7 +2,7 @@ import 'server-only';
 import Decimal from 'decimal.js';
 import type { Database } from '@/lib/db/client';
 import type { SessionUser } from '@/lib/auth/session';
-import { seesFinancials } from '@/lib/auth/pages';
+import { seesFinancials, seesRevenueMix } from '@/lib/auth/pages';
 import { getKpiDefinition } from '@/lib/semantic/registry';
 import {
   CONSOLIDATED_CODE,
@@ -159,7 +159,7 @@ class Engine {
 
   private requireFinancials(what: string) {
     if (!seesFinancials(this.input.user)) {
-      throw new Error(`${what} comes from QuickBooks, which your access does not include.`);
+      throw new Error(`${what} comes from the QuickBooks P&L, which your access does not include (it comes with the Finance dashboard).`);
     }
   }
 
@@ -595,7 +595,9 @@ class Engine {
   }
 
   private async revenueMix(widget: Extract<Widget, { type: 'revenueMix' }>): Promise<RenderedWidget> {
-    this.requireFinancials('The revenue mix');
+    if (!seesRevenueMix(this.input.user)) {
+      throw new Error('The revenue mix comes with the Revenue mix dashboard, which your access does not include.');
+    }
     const { session, divisionCode, db } = this.input;
     if (!session.consolidatedAvailable) throw new Error('Revenue by customer covers the whole company; it is shown to people who can see ARG Total.');
     const mix = await loadRevenueMix(db, session, { months: this.months, divisionCode });

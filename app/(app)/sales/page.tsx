@@ -1,5 +1,5 @@
 import { requirePage } from '@/lib/auth/access';
-import { seesFinancials } from '@/lib/auth/pages';
+import { seesBilling } from '@/lib/auth/pages';
 import type { Metadata } from 'next';
 import { loadDashboardContext, type SearchParams } from '@/lib/dashboards/context';
 import { loadSales } from '@/lib/dashboards/sales';
@@ -55,9 +55,9 @@ export default async function SalesPage({
       return inactiveOwners.includes(row.owner) ? { ...row, owner: `${row.owner} (inactive)` } : row;
     });
   const billingHorizon = new Date(Date.UTC(new Date().getUTCFullYear() - 1, 0, 1));
-  // QuickBooks billing only for those who may see QuickBooks figures; without
-  // it the Billed column and the deal panel's billing are simply not drawn.
-  const billing = !seesFinancials(viewer)
+  // QuickBooks billing only for those given the Account billing dashboard;
+  // without it the Billed column and the deal panel's billing are not drawn.
+  const billing = !seesBilling(viewer)
     ? null
     : await loadAccountBilling(await getDb(), session, {
     wonFrom: new Date(Date.UTC(2000, 0, 1)),

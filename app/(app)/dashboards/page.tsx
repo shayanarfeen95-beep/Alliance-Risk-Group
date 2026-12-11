@@ -3,7 +3,7 @@ import type { Metadata } from 'next';
 import Link from 'next/link';
 import { LayoutTemplate, Plus, Sparkles } from 'lucide-react';
 import { getDb } from '@/lib/db/client';
-import { seesFinancials } from '@/lib/auth/pages';
+import { seesFinancials, seesRevenueMix } from '@/lib/auth/pages';
 import { listDashboards } from '@/lib/dashboards/custom/store';
 import { DASHBOARD_TEMPLATES, WIDGET_TYPE_LABELS, dashboardHref } from '@/lib/dashboards/custom/spec';
 import { Card, CardHeader } from '@/components/ui/primitives';
@@ -21,8 +21,8 @@ export const dynamic = 'force-dynamic';
 export default async function DashboardsPage() {
   const user = await requirePage('dashboards');
   const dashboards = await listDashboards(await getDb(), user);
-  const financial = seesFinancials(user);
-  const templates = DASHBOARD_TEMPLATES.filter((template) => financial || !template.financial);
+  const access = { pl: seesFinancials(user), revenueMix: seesRevenueMix(user) };
+  const templates = DASHBOARD_TEMPLATES.filter((template) => template.needs.every((need) => access[need]));
 
   return (
     <div className="space-y-6">

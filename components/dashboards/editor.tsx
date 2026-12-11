@@ -21,6 +21,8 @@ import {
   WIDGET_WIDTHS,
   WIDTH_LABELS,
   newWidgetId,
+  widgetAllowed,
+  type DataAccess,
   type DashboardFilters,
   type DashboardSpec,
   type Widget,
@@ -33,7 +35,8 @@ export interface EditorCatalog {
   sources: string[];
   linesOfBusiness: string[];
   pipelines: string[];
-  financial: boolean;
+  /** The QuickBooks data this person's dashboards bring (lib/auth/pages.ts). */
+  access: DataAccess;
 }
 
 const PRESETS = [
@@ -54,9 +57,9 @@ function defaultWidget(type: WidgetType, catalog: EditorCatalog): Widget {
   const id = newWidgetId(type);
   switch (type) {
     case 'kpi':
-      return { type, id, width: 'third', kpi: catalog.kpis.find((k) => !k.financial || catalog.financial)?.id ?? 'dollars_booked', compare: 'prior_year' };
+      return { type, id, width: 'third', kpi: catalog.kpis.find((k) => !k.financial || catalog.access.pl)?.id ?? 'dollars_booked', compare: 'prior_year' };
     case 'trend':
-      return { type, id, width: 'half', kpis: [catalog.financial ? 'revenue' : 'dollars_booked'], by: 'month', form: 'line' };
+      return { type, id, width: 'half', kpis: [catalog.access.pl ? 'revenue' : 'dollars_booked'], by: 'month', form: 'line' };
     case 'deals':
       return { type, id, width: 'half', measure: 'amount', groupBy: 'month', status: 'won', dateField: 'closedate', form: 'bar' };
     case 'dealList':
@@ -116,7 +119,7 @@ export function DashboardEditor({
     setWidgets(widgets.some((w) => w.id === widget.id) ? widgets.map((w) => (w.id === widget.id ? widget : w)) : [...widgets, widget]);
     setEditing(null);
   };
-  const types = (Object.keys(WIDGET_TYPE_LABELS) as WidgetType[]).filter((type) => catalog.financial || !WIDGET_TYPE_LABELS[type].financial);
+  const types = (Object.keys(WIDGET_TYPE_LABELS) as WidgetType[]).filter((type) => widgetAllowed(type, catalog.access));
   const single = (values: string[] | undefined) => values?.[0] ?? '';
 
   return (
@@ -278,7 +281,7 @@ function WidgetForm({
 }) {
   const [widget, setWidget] = useState<Widget>(initial);
   const patch = (changes: Record<string, unknown>) => setWidget({ ...widget, ...changes } as Widget);
-  const kpis = catalog.kpis.filter((kpi) => catalog.financial || !kpi.financial);
+  const kpis = catalog.kpis.filter((kpi) => catalog.access.pl || !kpi.financial);
   const categories = [...new Set(kpis.map((kpi) => kpi.category))];
   const kpiSelect = (value: string, onChange: (value: string) => void, allowEmpty = false) => (
     <select value={value} onChange={(e) => onChange(e.target.value)} className={`${input} max-w-[260px]`} style={inputStyle}>

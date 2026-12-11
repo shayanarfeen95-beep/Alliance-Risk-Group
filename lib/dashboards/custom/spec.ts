@@ -167,15 +167,29 @@ export const WidgetSchema = z.discriminatedUnion('type', [
 export type Widget = z.infer<typeof WidgetSchema>;
 export type WidgetType = Widget['type'];
 
-export const WIDGET_TYPE_LABELS: Record<WidgetType, { label: string; hint: string; financial: boolean }> = {
-  kpi: { label: 'Headline number', hint: 'One KPI with its comparison', financial: false },
-  trend: { label: 'KPI chart', hint: 'KPIs month by month, or by division', financial: false },
-  deals: { label: 'Deals chart', hint: 'HubSpot deals grouped and measured', financial: false },
-  dealList: { label: 'Deal list', hint: 'The deals themselves, sortable', financial: false },
-  pl: { label: 'Profit & loss', hint: 'P&L for the period vs last year', financial: true },
-  revenueMix: { label: 'Revenue mix', hint: 'Existing, growth and new logos', financial: true },
-  text: { label: 'Text', hint: 'A heading or a note', financial: false },
+/**
+ * The QuickBooks data a widget needs, which comes with the person's dashboards
+ * (lib/auth/pages.ts): 'pl' with Executive, Finance or Forecast; 'revenueMix'
+ * with Revenue mix. KPI widgets need 'pl' only for a QuickBooks or budget KPI.
+ */
+export type DataNeed = 'pl' | 'revenueMix';
+export type DataAccess = Record<DataNeed, boolean>;
+
+export const WIDGET_TYPE_LABELS: Record<WidgetType, { label: string; hint: string; needs: DataNeed | null }> = {
+  kpi: { label: 'Headline number', hint: 'One KPI with its comparison', needs: null },
+  trend: { label: 'KPI chart', hint: 'KPIs month by month, or by division', needs: null },
+  deals: { label: 'Deals chart', hint: 'HubSpot deals grouped and measured', needs: null },
+  dealList: { label: 'Deal list', hint: 'The deals themselves, sortable', needs: null },
+  pl: { label: 'Profit & loss', hint: 'P&L for the period vs last year', needs: 'pl' },
+  revenueMix: { label: 'Revenue mix', hint: 'Existing, growth and new logos', needs: 'revenueMix' },
+  text: { label: 'Text', hint: 'A heading or a note', needs: null },
 };
+
+/** Whether a person with this access may have a widget of this type. */
+export function widgetAllowed(type: WidgetType, access: DataAccess): boolean {
+  const need = WIDGET_TYPE_LABELS[type].needs;
+  return need === null || access[need];
+}
 
 /**
  * Filters across the whole dashboard. The period and division come from the
@@ -252,7 +266,8 @@ export interface DashboardTemplate {
   id: string;
   name: string;
   description: string;
-  financial: boolean;
+  /** The data the template's widgets need (see DataNeed). */
+  needs: DataNeed[];
   spec: DashboardSpec;
 }
 
@@ -261,7 +276,7 @@ export const DASHBOARD_TEMPLATES: DashboardTemplate[] = [
     id: 'sales-leadership',
     name: 'Sales leadership',
     description: 'Bookings, pipeline by stage and salesperson, lead sources and the open deals that matter.',
-    financial: false,
+    needs: [],
     spec: {
       version: 1,
       filters: { period: { preset: 'ytd' } },
@@ -283,7 +298,7 @@ export const DASHBOARD_TEMPLATES: DashboardTemplate[] = [
     id: 'finance-overview',
     name: 'Finance overview',
     description: 'Revenue, margins and profit for the period against last year, the P&L, and revenue by division.',
-    financial: true,
+    needs: ['pl'],
     spec: {
       version: 1,
       filters: { period: { preset: 'ytd' } },
@@ -302,7 +317,7 @@ export const DASHBOARD_TEMPLATES: DashboardTemplate[] = [
     id: 'growth',
     name: 'Growth & new business',
     description: 'Existing revenue, growth and new logos by business line and month, next to bookings and new deals.',
-    financial: true,
+    needs: ['revenueMix'],
     spec: {
       version: 1,
       filters: { period: { preset: 'ytd' } },
@@ -319,7 +334,7 @@ export const DASHBOARD_TEMPLATES: DashboardTemplate[] = [
     id: 'rep-scorecard',
     name: 'Salesperson scorecard',
     description: 'One salesperson’s bookings, pipeline and deals — pick the person in the filters.',
-    financial: false,
+    needs: [],
     spec: {
       version: 1,
       filters: { period: { preset: 'ytd' } },

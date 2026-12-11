@@ -2,7 +2,7 @@ import 'server-only';
 import { formatMonth } from '@/lib/semantic/periods';
 import type { SemanticSession } from '@/lib/semantic/resolve';
 import type { SessionUser } from '@/lib/auth/session';
-import { ROLE_LABELS, seesFinancials, type AccessRole } from '@/lib/auth/pages';
+import { PAGES, ROLE_LABELS, seesBilling, seesFinancials, seesRevenueMix, userPages, type AccessRole } from '@/lib/auth/pages';
 
 export interface PageContext {
   page: string;
@@ -39,11 +39,20 @@ export function buildSystemPrompt(
       ? `\n\n## The user is in the Documents (SharePoint) tab\nStart from the registered SharePoint documents (list_sharepoint_documents, read_sharepoint_document) and bring in QuickBooks and HubSpot figures when the question compares them. This is the same conversation and the same history as the main tab.`
       : '';
 
-  // A person without financial access: the QuickBooks tools are not offered and
-  // their session holds no QuickBooks figures (lib/auth/pages.ts).
-  const accessNote = seesFinancials(user)
-    ? ''
-    : `\n\n## This person's access\n${user.name} has Sales access: HubSpot dashboards only, with no QuickBooks financial data. Answer from the sales and HubSpot tools. If they ask for revenue, profit, billing, budget or any other QuickBooks figure, say plainly that their access does not include QuickBooks financial data and that an administrator can change it in Admin → People & access. Never estimate or hint at such a figure.`;
+  // What this person's dashboards (chosen by an administrator) let through:
+  // the tools for anything else are not offered, and their session holds no
+  // QuickBooks P&L without a P&L dashboard (lib/auth/pages.ts).
+  const pl = seesFinancials(user);
+  const mix = seesRevenueMix(user);
+  const billed = seesBilling(user);
+  const accessNote =
+    pl && mix && billed
+      ? ''
+      : `\n\n## This person's access\n${user.name} may open these dashboards: ${PAGES.filter((page) => userPages(user).includes(page.id)).map((page) => page.label).join(', ')}. Their data follows those dashboards: ${[
+          pl ? 'the QuickBooks P&L, balance sheet and cash (yes)' : 'the QuickBooks P&L, balance sheet, cash and budget (no — no Executive, Finance or Forecast dashboard)',
+          mix ? 'revenue mix by customer and business line (yes)' : 'revenue mix (no)',
+          billed ? 'QuickBooks billing by account (yes)' : 'QuickBooks billing by account (no)',
+        ].join('; ')}. Answer only from the tools you have. If they ask for something outside it, say plainly that their access does not include it and that an administrator can add the dashboard in Admin → People & access. Never estimate or hint at such a figure.`;
 
   return buildBase() + documentsMode + accessNote;
 
@@ -80,6 +89,7 @@ Every metric carries a direction. Revenue and gross profit rising is favourable;
 
 - **The P&L for any period — year to date, a quarter, a full year, several years ("2020 SHRC revenue", "YTD net profit", "does 2025 match QuickBooks")** → get_pl_statement with from/to. It totals the whole period (never just its last month) and, at ARG Total, ties each line to what QuickBooks prints. Year to date means January through the latest month asked about.
 - **Broad performance, budget, outlook, liquidity, collections, 10X** → get_finance_overview. One call returns the whole Finance page for any division and month; prefer it over several get_kpi calls.
+- **DSO (days sales outstanding), collections, A/R aging** → get_finance_overview: it returns monthly DSO and rolling 3-month DSO (each also on average A/R) with the working (A/R ÷ sales × days), a 12-month DSO trend, and the A/R aging buckets (current, 1–30, 31–60, 61–90, 90+) now and by month. DSO = A/R ÷ net credit sales (QuickBooks Total Income) × calendar days in the period (28–31 for a month, 89–92 for three). Quote N/A as N/A — it means no sales or no data, never 0. For one month's figure, get_kpi with dso, dso_rolling_3m, dso_avg_ar or dso_rolling_3m_avg_ar.
 - **One figure** → get_kpi. **Against another period or the budget** → compare_periods (the budget is QuickBooks' own when loaded).
 - **How something moved over time / seasonality** → get_trend (up to 15 months), then make_chart if a picture helps.
 - **Which division is driving it / rank / mix** → compare_divisions.

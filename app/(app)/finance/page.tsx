@@ -7,6 +7,7 @@ import { monthsInRange } from '@/lib/dashboards/range';
 import {
   loadFinance,
   type AgingBlock,
+  type DsoFigure,
   type Figure,
   type FinanceViewModel,
   type PlLine,
@@ -46,6 +47,7 @@ export default async function FinancePage({
     ...(model.divisionBreakdown ? [{ id: 'divisions', label: 'By division' }] : []),
     { id: 'change', label: 'Change' },
     { id: 'cash', label: 'Working capital & aging' },
+    { id: 'dso', label: 'DSO' },
     { id: 'tenx', label: '10X plan' },
     { id: 'balance-sheet', label: 'Balance sheet' },
     { id: 'trend', label: 'Trend' },
@@ -215,6 +217,12 @@ export default async function FinancePage({
       <section id="cash" className="grid scroll-mt-32 gap-4 xl:grid-cols-2">
         <WorkingCapitalCard model={model} />
         <AgingCard model={model} />
+      </section>
+
+      {/* --- Days sales outstanding (Westport DSO note) ----------------------- */}
+      <section id="dso" className="grid scroll-mt-32 gap-4 xl:grid-cols-2">
+        <DsoCard model={model} />
+        <ArAgingTrendCard model={model} />
       </section>
 
       {/* --- 10X ------------------------------------------------------------ */}
@@ -751,12 +759,144 @@ function WorkingCapitalCard({ model }: { model: FinanceViewModel }) {
           <Metric label="Current liabilities" value={money(wc.currentLiabilities)} hint="Accounts payable + credit cards + other current liabilities." />
           <Metric label="Current ratio" value={formatNumber(wc.currentRatio, 'multiple')} hint="Current assets ÷ current liabilities. Above 1.0× means short-term obligations are covered." />
           <Metric label="Cash" value={money(wc.cash)} />
-          <Metric label="Days sales outstanding" value={formatNumber(wc.dso, 'days')} hint="A/R at month end ÷ revenue for the month × days in the month." />
+          <Metric label="Days sales outstanding (month)" value={model.dso.monthly.value === null ? 'N/A' : formatNumber(model.dso.monthly.value, 'days')} hint="A/R at month end ÷ revenue for the month × days in the month. N/A when there are no sales." />
+          <Metric label="Days sales outstanding (rolling 3 months)" value={model.dso.rolling3m.value === null ? 'N/A' : formatNumber(model.dso.rolling3m.value, 'days')} hint="A/R at month end ÷ revenue for the last 3 months × days in those 3 months." />
           <Metric label="Days payable outstanding" value={formatNumber(wc.dpo, 'days')} hint="A/P at month end ÷ COGS for the month × days in the month." />
           <Metric label="Cash conversion cycle" value={formatNumber(wc.ccc, 'days')} hint="DSO − DPO. No inventory term — ARG is a services business." />
           <Metric label="Cash runway (this month's OpEx)" value={formatNumber(wc.runwaySingleMonth, 'months')} hint="Cash ÷ operating expenses for the month." />
           <Metric label="Cash runway (3-month average OpEx)" value={formatNumber(wc.runwayTrailing, 'months')} hint="Cash ÷ average monthly operating expenses over the last three months." />
         </ul>
+      )}
+    </Card>
+  );
+}
+
+const AGING_SERIES = [
+  { id: 'current', label: 'Current', color: 'var(--status-good)' },
+  { id: '1_30', label: '1–30 days', color: 'var(--series-1)' },
+  { id: '31_60', label: '31–60 days', color: 'var(--status-warning)' },
+  { id: '61_90', label: '61–90 days', color: 'var(--series-4)' },
+  { id: 'over_90', label: '90+ days', color: 'var(--status-critical)' },
+];
+
+/**
+ * Days sales outstanding, per Westport's DSO note (December 2026): monthly and
+ * rolling three-month, with the working shown so it can be checked by hand.
+ */
+function DsoCard({ model }: { model: FinanceViewModel }) {
+  const { dso } = model;
+  return (
+    <Card>
+      <CardHeader
+        title="Days sales outstanding"
+        subtitle="How many days of sales are sitting in receivables. DSO = A/R ÷ net credit sales × days in the period."
+      />
+      {dso.unavailable ? (
+        <Unavailable reason="NOT_AVAILABLE_BY_DIVISION" detail={dso.unavailable} />
+      ) : (
+        <div className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <DsoTile title="Monthly DSO" figure={dso.monthly} alt={dso.monthlyAvgAr} />
+            <DsoTile title="Rolling 3-month DSO" figure={dso.rolling3m} alt={dso.rolling3mAvgAr} />
+          </div>
+          {dso.trend.some((row) => row.monthly !== null || row.rolling3m !== null) ? (
+            <ChartCard
+              title="DSO by month"
+              subtitle="Monthly and rolling 3-month, the twelve months to the selected month"
+              series={[
+                { id: 'monthly', label: 'Monthly DSO', color: 'var(--series-1)' },
+                { id: 'rolling3m', label: 'Rolling 3-month DSO', color: 'var(--series-3)' },
+              ]}
+              data={dso.trend}
+              form="line"
+              valueFormat="days"
+              height={220}
+              showZeroLine={false}
+            />
+          ) : null}
+          <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+            A/R is QuickBooks&rsquo; balance sheet A/R at the end of the period; sales are QuickBooks Total Income for the
+            same months (ARG bills on account). Days are actual calendar days: 28–31 for a month, 89–92 for three. With no
+            sales the figure shows N/A, never 0. Lower is better.
+          </p>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function DsoTile({ title, figure, alt }: { title: string; figure: DsoFigure; alt: DsoFigure }) {
+  const money = (value: number | null) => formatNumber(value, 'currency');
+  return (
+    <div className="rounded-[var(--radius)] border p-3" style={{ borderColor: 'var(--border)' }}>
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-[12px] font-medium text-[var(--text-secondary)]">{title}</span>
+        <span className="text-[11px] text-[var(--text-muted)]">{figure.months}</span>
+      </div>
+      <div className="tnum mt-1 text-[24px] font-semibold tracking-tight">
+        {figure.value === null ? 'N/A' : `${figure.value.toFixed(1)} days`}
+      </div>
+      {figure.value !== null ? (
+        <p className="tnum mt-1 text-[11px] text-[var(--text-muted)]">
+          {money(figure.ar)} A/R ÷ {money(figure.sales)} sales × {figure.days} days
+        </p>
+      ) : (
+        <p className="mt-1 text-[11px] text-[var(--text-muted)]">{figure.unavailable}</p>
+      )}
+      <p className="mt-2 border-t pt-2 text-[11px] text-[var(--text-secondary)]" style={{ borderColor: 'var(--border)' }}>
+        On average A/R (start + end ÷ 2):{' '}
+        <span className="tnum font-medium">{alt.value === null ? 'N/A' : `${alt.value.toFixed(1)} days`}</span>
+      </p>
+    </div>
+  );
+}
+
+/** The A/R aging buckets month by month, from the snapshots QuickBooks pulls kept. */
+function ArAgingTrendCard({ model }: { model: FinanceViewModel }) {
+  const { ar, arHistory } = model.aging;
+  return (
+    <Card>
+      <CardHeader
+        title="A/R aging: 30, 60, 90 and 90+ days"
+        subtitle={ar ? `Open receivables ${formatNumber(ar.total, 'currency')} as of ${ar.asOf}` : undefined}
+      />
+      {ar ? (
+        <div className="space-y-4">
+          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+            {ar.buckets.map((row, index) => (
+              <div key={row.bucket} className="rounded-[var(--radius)] border p-2" style={{ borderColor: 'var(--border)' }}>
+                <div className="flex items-center gap-1.5 text-[10.5px] text-[var(--text-muted)]">
+                  <span className="inline-block h-2 w-2 rounded-full" style={{ background: AGING_SERIES[index]?.color }} aria-hidden />
+                  {AGING_SERIES[index]?.label}
+                </div>
+                <div className="tnum mt-0.5 text-[13.5px] font-semibold">{formatNumber(row.amount, 'currency')}</div>
+                <div className="tnum text-[10.5px] text-[var(--text-muted)]">{formatNumber(row.share, 'percent')} of A/R</div>
+              </div>
+            ))}
+          </div>
+          <p className="text-[11.5px] text-[var(--text-secondary)]">
+            Over 60 days past due: <span className="tnum font-medium">{formatNumber(ar.over60, 'currency')}</span>
+            {ar.total ? ` (${formatNumber(ar.over60 / ar.total, 'percent')} of A/R)` : ''}
+          </p>
+          {arHistory.length > 1 ? (
+            <ChartCard
+              title="A/R aging by month"
+              subtitle="Month-end snapshots kept from QuickBooks pulls"
+              series={AGING_SERIES}
+              data={arHistory}
+              form="stackedBar"
+              valueFormat="currency"
+              height={220}
+            />
+          ) : (
+            <p className="text-[11px] text-[var(--text-muted)]">
+              The month-by-month view fills in as each month&rsquo;s aging is pulled: a past month-end aging cannot be rebuilt
+              from QuickBooks once its invoices are paid.
+            </p>
+          )}
+        </div>
+      ) : (
+        <Unavailable reason="NO_DATA" detail="No open invoices have been loaded yet. They load with the next QuickBooks pull." />
       )}
     </Card>
   );

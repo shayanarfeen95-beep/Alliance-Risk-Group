@@ -1,12 +1,13 @@
 import 'server-only';
 import { KPI_REGISTRY } from '@/lib/semantic/registry';
 import { monthsInRange, resolveRange } from '@/lib/dashboards/range';
-import { seesFinancials } from '@/lib/auth/pages';
+import { seesFinancials, seesRevenueMix } from '@/lib/auth/pages';
 import {
   dashboardHref,
   dashboardSpecJsonSchema,
   parseDashboardSpec,
   WIDGET_TYPE_LABELS,
+  widgetAllowed,
   type DashboardSpec,
   type Widget,
 } from '@/lib/dashboards/custom/spec';
@@ -100,9 +101,10 @@ export const buildDashboard: ToolDefinition = {
     } catch (error) {
       return { result: { saved: false, error: error instanceof Error ? error.message : String(error), fix: 'Correct the widgets and call build_dashboard again.' } };
     }
-    const dropped = seesFinancials(context.user)
-      ? []
-      : spec.widgets.filter((widget) => WIDGET_TYPE_LABELS[widget.type].financial).map((widget) => widget.title ?? widget.type);
+    const access = { pl: seesFinancials(context.user), revenueMix: seesRevenueMix(context.user) };
+    const dropped = spec.widgets
+      .filter((widget) => !widgetAllowed(widget.type, access))
+      .map((widget) => widget.title ?? widget.type);
     const dashboard = await createDashboard(context.db, context.user, {
       name: String(input.name ?? 'New dashboard'),
       description: typeof input.description === 'string' ? input.description : null,
@@ -117,7 +119,7 @@ export const buildDashboard: ToolDefinition = {
         dashboard: describe(dashboard),
         opensOnPeriod: checked.period,
         widgetCheck: checked.widgets,
-        ...(dropped.length ? { note: `Widgets needing QuickBooks access will show as unavailable for this person: ${dropped.join(', ')}.` } : {}),
+        ...(dropped.length ? { note: `Widgets whose data this person's dashboards do not include will show as unavailable for them: ${dropped.join(', ')}.` } : {}),
         instruction:
           'Tell the person the dashboard is built and saved, name what is on it in a sentence or two (any figure you quote is for opensOnPeriod — say so), and say they can open it with the button below the answer, change the filters at the top, or ask you to change it. If any widget does not work, say which and why, and offer to fix it with update_dashboard.',
       },

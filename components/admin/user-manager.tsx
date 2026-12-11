@@ -7,6 +7,7 @@ import {
   PAGES,
   ROLE_DESCRIPTIONS,
   ROLE_LABELS,
+  dataFromPages,
   effectiveAccess,
   roleDefaults,
   type AccessRole,
@@ -44,10 +45,10 @@ const ROLES = (Object.keys(ROLE_LABELS) as AccessRole[]).map((id) => ({
 
 /** What a person can open, in words, for the list. */
 function accessSummary(user: Pick<ManagedUser, 'role' | 'pageAccess' | 'canViewFinancials'>): string {
-  const { pages, financials } = effectiveAccess(user.role as AccessRole, user.pageAccess, user.canViewFinancials);
+  const { pages } = effectiveAccess(user.role as AccessRole, user.pageAccess, user.canViewFinancials);
   const names = PAGES.filter((page) => pages.includes(page.id)).map((page) => page.label);
   const list = names.length === PAGES.length ? 'Every dashboard' : names.join(', ') || 'No dashboards';
-  return `${list}${financials ? '' : ' · no QuickBooks data'}`;
+  return `${list}${PAGES.some((page) => page.financial && pages.includes(page.id)) ? '' : ' · no QuickBooks data'}`;
 }
 
 export function UserManager({
@@ -256,82 +257,79 @@ function ScopeFields({
 }
 
 /**
- * Which dashboards, and whether QuickBooks figures, for one person. Westport,
- * December 2026: "assign users by roles" — the role sets the default, and any
- * person's dashboards can be chosen one by one.
+ * Which dashboards one person may open. Westport, December 2026: "assign
+ * users by roles", then "let the dashboards access decide by admin … if they
+ * want to give revenue mix dashboard access they cannot so fix it". The role
+ * fills in a starting set; any dashboard can be ticked on or off for any role,
+ * and the QuickBooks data behind each ticked dashboard comes with it.
  */
 function DashboardFields({
   role,
   pages,
   setPages,
   financials,
-  setFinancials,
 }: {
   role: string;
   /** null = the role's dashboards. */
   pages: string[] | null;
   setPages: (v: string[] | null) => void;
-  /** null = the role's default. */
+  /** The earlier QuickBooks switch, honoured only while the role's dashboards are used. */
   financials: boolean | null;
-  setFinancials: (v: boolean | null) => void;
 }) {
   const defaults = roleDefaults(role as AccessRole);
   const effective = effectiveAccess(role as AccessRole, pages, financials);
   const custom = pages !== null;
-  const shown = pages ?? defaults.pages;
+  const shown = effective.pages as string[];
+  const data = dataFromPages(effective.pages);
+  const toggle = (id: string) => {
+    const base = custom ? shown : [...shown];
+    setPages(base.includes(id) ? base.filter((entry) => entry !== id) : [...base, id]);
+  };
   return (
     <div className="space-y-2 rounded-[var(--radius)] border p-2.5" style={{ borderColor: 'var(--border)' }}>
       <p className="text-[11.5px] font-medium">Dashboards</p>
       <label className="flex cursor-pointer items-center gap-2 text-[11.5px]">
-        <input type="checkbox" checked={!custom} onChange={(e) => setPages(e.target.checked ? null : [...defaults.pages])} />
+        <input type="checkbox" checked={!custom} onChange={(e) => setPages(e.target.checked ? null : [...shown])} />
         Use the role&rsquo;s dashboards
         <span className="text-[var(--text-muted)]">({ROLE_LABELS[role as AccessRole] ?? role})</span>
       </label>
+      <p className="text-[10.5px] text-[var(--text-muted)]">
+        Click a dashboard to give or take it away — for any role. {defaults.pages.length < PAGES.length ? 'The role starts with the highlighted ones.' : ''}
+      </p>
       <div className="flex flex-wrap gap-1.5">
         {PAGES.map((page) => {
           const on = shown.includes(page.id);
-          const blocked = page.financial && !effective.financials;
           return (
             <button
               key={page.id}
               type="button"
-              disabled={!custom || blocked}
-              title={blocked ? 'Shows QuickBooks figures — not available without QuickBooks access' : page.description}
-              onClick={() => setPages(on ? shown.filter((id) => id !== page.id) : [...shown, page.id])}
-              className="rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors disabled:cursor-not-allowed"
+              aria-pressed={on}
+              title={page.description}
+              onClick={() => toggle(page.id)}
+              className="rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors"
               style={{
-                borderColor: on && !blocked ? 'var(--text-primary)' : 'var(--border)',
-                background: on && !blocked ? 'var(--surface-2)' : 'transparent',
-                color: on && !blocked ? 'var(--text-primary)' : 'var(--text-muted)',
-                textDecoration: blocked ? 'line-through' : undefined,
-                opacity: !custom && !(on && !blocked) ? 0.6 : 1,
+                borderColor: on ? 'var(--text-primary)' : 'var(--border)',
+                background: on ? 'var(--surface-2)' : 'transparent',
+                color: on ? 'var(--text-primary)' : 'var(--text-muted)',
               }}
             >
+              {on ? '✓ ' : ''}
               {page.label}
+              {page.financial ? <span className="ml-1 text-[9.5px] font-normal text-[var(--text-muted)]">QB</span> : null}
             </button>
           );
         })}
       </div>
-      <label className="block max-w-sm">
-        <span className="mb-1 block text-[11px] text-[var(--text-secondary)]">QuickBooks financial data</span>
-        <select
-          value={financials === null ? 'default' : financials ? 'yes' : 'no'}
-          onChange={(e) => setFinancials(e.target.value === 'default' ? null : e.target.value === 'yes')}
-          className="w-full rounded-[5px] border px-2 py-1.5 text-[11.5px] outline-none"
-          style={{ borderColor: 'var(--border)', background: 'var(--surface-2)' }}
-        >
-          <option value="default">Role default ({defaults.financials ? 'allowed' : 'not allowed'})</option>
-          <option value="yes">Allowed</option>
-          <option value="no">Not allowed</option>
-        </select>
-        <span className="mt-1 block text-[10.5px] leading-relaxed text-[var(--text-muted)]">
-          Not allowed means no QuickBooks figure anywhere: Finance, Executive, Revenue mix, Account billing and
-          Forecast are closed, the Billed column beside HubSpot deals is hidden, exports are refused, and the
-          assistant cannot read QuickBooks.
-        </span>
-      </label>
+      <p className="text-[10.5px] leading-relaxed text-[var(--text-muted)]">
+        QuickBooks data comes only with the dashboards marked QB, everywhere — custom dashboards, exports and the
+        assistant: Executive, Finance or Forecast bring the P&amp;L, balance sheet and cash; Revenue mix brings revenue
+        by customer; Account billing brings what QuickBooks billed each account (and the Billed column beside HubSpot deals).
+      </p>
       <p className="text-[11px] text-[var(--text-secondary)]">
         Will see: <span className="font-medium">{accessSummary({ role, pageAccess: pages, canViewFinancials: financials })}</span>
+        <span className="block text-[10.5px] text-[var(--text-muted)]">
+          QuickBooks P&amp;L: {data.pl ? 'yes' : 'no'} · Revenue mix: {data.revenueMix ? 'yes' : 'no'} · Billing: {data.billing ? 'yes' : 'no'}
+        </span>
       </p>
     </div>
   );
@@ -350,7 +348,6 @@ function AddPanel({ divisions, busy, onCancel, onSave }: {
   const [canViewConsolidated, setCanViewConsolidated] = useState(false);
   const [selected, setSelected] = useState<string[]>([]);
   const [pages, setPages] = useState<string[] | null>(null);
-  const [financials, setFinancials] = useState<boolean | null>(null);
 
   return (
     <div className="rounded-[var(--radius)] border p-3" style={{ borderColor: 'var(--border)' }}>
@@ -390,12 +387,12 @@ function AddPanel({ divisions, busy, onCancel, onSave }: {
       </div>
 
       <div className="mt-3">
-        <DashboardFields role={role} pages={pages} setPages={setPages} financials={financials} setFinancials={setFinancials} />
+        <DashboardFields role={role} pages={pages} setPages={setPages} financials={null} />
       </div>
 
       <button type="button" disabled={busy}
               onClick={() =>
-                onSave({ name, email, password, role, canViewConsolidated, divisions: selected, pages, canViewFinancials: financials })
+                onSave({ name, email, password, role, canViewConsolidated, divisions: selected, pages, canViewFinancials: null })
               }
               className="mt-3 flex items-center gap-1.5 rounded-[5px] border px-2.5 py-1 text-[11.5px] font-medium disabled:opacity-50"
               style={{ borderColor: 'var(--border)' }}>
@@ -419,7 +416,8 @@ function EditPanel({ user, divisions, isSelf, busy, onCancel, onSave }: {
   const [selected, setSelected] = useState<string[]>(user.divisions);
   const [password, setPassword] = useState('');
   const [pages, setPages] = useState<string[] | null>(user.pageAccess);
-  const [financials, setFinancials] = useState<boolean | null>(user.canViewFinancials);
+  // The earlier QuickBooks switch: cleared once dashboards are chosen one by one.
+  const financials = user.canViewFinancials;
 
   return (
     <div className="mt-3 rounded-[var(--radius)] border p-3" style={{ borderColor: 'var(--border)' }}>
@@ -453,7 +451,7 @@ function EditPanel({ user, divisions, isSelf, busy, onCancel, onSave }: {
       </div>
 
       <div className="mt-3">
-        <DashboardFields role={role} pages={pages} setPages={setPages} financials={financials} setFinancials={setFinancials} />
+        <DashboardFields role={role} pages={pages} setPages={setPages} financials={pages ? null : financials} />
       </div>
 
       <div className="mt-3 max-w-xs">
@@ -469,7 +467,7 @@ function EditPanel({ user, divisions, isSelf, busy, onCancel, onSave }: {
                     canViewConsolidated,
                     divisions: selected,
                     pages: pages ?? 'default',
-                    canViewFinancials: financials ?? 'default',
+                    canViewFinancials: pages ? 'default' : (financials ?? 'default'),
                     ...(password ? { password } : {}),
                   })
                 }

@@ -100,18 +100,28 @@ describe('running a dashboard', () => {
   });
 
   it('gives a Sales user the deal widgets and refuses the QuickBooks ones in place', async () => {
-    const sales: SessionUser = { ...cfo, role: 'SALES', canViewFinancials: false };
+    const sales: SessionUser = { ...cfo, role: 'SALES', pages: ['sales', 'hubspot', 'dashboards'], canViewFinancials: false };
     const spec = {
       widgets: [
         { type: 'deals', id: 'deals', measure: 'amount', groupBy: 'none', status: 'won' },
         { type: 'pl', id: 'pl' },
         { type: 'kpi', id: 'rev', kpi: 'revenue' },
+        { type: 'revenueMix', id: 'mix' },
       ],
     };
     const result = await run(spec, sales, [month]);
     expect(byId(result.widgets, 'deals').kind).toBe('tile');
     expect(byId(result.widgets, 'pl')).toMatchObject({ kind: 'error' });
     expect((byId(result.widgets, 'rev') as { message: string }).message).toMatch(/QuickBooks/);
+    expect((byId(result.widgets, 'mix') as { message: string }).message).toMatch(/Revenue mix dashboard/);
+  });
+
+  it('gives the revenue mix widget to a Sales user the administrator gave Revenue mix', async () => {
+    const sales: SessionUser = { ...cfo, role: 'SALES', pages: ['sales', 'dashboards', 'revenue_mix'], canViewFinancials: false };
+    const result = await run({ widgets: [{ type: 'revenueMix', id: 'mix' }, { type: 'pl', id: 'pl' }] }, sales, [month]);
+    const mix = byId(result.widgets, 'mix') as { kind: string; message?: string };
+    expect(mix.message ?? '').not.toMatch(/access does not include/);
+    expect((byId(result.widgets, 'pl') as { message: string }).message).toMatch(/access does not include/);
   });
 
   it('says plainly when a KPI does not exist', async () => {

@@ -25,7 +25,7 @@ import {
   key,
   type FactBundle,
 } from './facts';
-import { annualise, monthBounds, type MonthKey } from './periods';
+import { addMonths, annualise, daysInMonth, monthBounds, type MonthKey } from './periods';
 import type { Citation, KpiComputation, KpiDefinition, KpiInput, Unavailable } from './types';
 
 // ---------------------------------------------------------------------------
@@ -407,6 +407,58 @@ const ratioDefinitions: KpiDefinition[] = RATIOS.map((spec) => ({
   },
 }));
 
+const DSO_NO_SALES = 'N/A — there is no revenue in the period, so days sales outstanding cannot be calculated (shown as N/A, not 0).';
+
+/**
+ * Days sales outstanding over a run of months, per Westport's DSO note
+ * (December 2026):
+ *
+ *   DSO = A/R ÷ net credit sales × days in the period
+ *
+ * A/R is QuickBooks' balance sheet A/R at the end of the last month ('ending'),
+ * or the average of A/R at the end of the month before the run and at its end
+ * ('average'). Sales are QuickBooks Total Income over the same months. Days are
+ * the months' calendar days: 28–31 for one month, 89–92 for three. Worked
+ * example from the note: A/R $450,000, sales $300,000, 30 days → 45 days.
+ *
+ * Never 0 for want of data: no balance sheet, a month without a P&L, or no
+ * sales reads as unavailable (N/A).
+ */
+export function dsoOver(input: KpiInput, months: MonthKey[], basis: 'ending' | 'average'): KpiComputation {
+  const scope = balanceSheetScope(input);
+  if (scope) return { value: null, unavailable: scope, citations: [] };
+  const { bundle, divisions, isConsolidated } = input;
+  const first = months[0]!;
+  const last = months[months.length - 1]!;
+
+  const ending = balanceSheetFor(bundle, last, divisions, isConsolidated);
+  if (!ending) return unavailable('NO_DATA', 'No balance sheet loaded for this period.');
+  const opening = basis === 'average' ? balanceSheetFor(bundle, addMonths(first, -1), divisions, isConsolidated) : null;
+  if (basis === 'average' && !opening) {
+    return unavailable('NO_DATA', 'No balance sheet is loaded for the month before the period, so average A/R cannot be formed.');
+  }
+  const missing = months.filter((month) => !hasPl(bundle, month, divisions));
+  if (missing.length) return unavailable('NO_DATA', NO_PL_FOR_PERIOD);
+
+  const revenue = sumPlOverMonths(bundle, months, divisions).revenue;
+  if (!revenue.gt(0)) return unavailable('NO_DATA', DSO_NO_SALES);
+  const days = months.reduce((sum, month) => sum + daysInMonth(month), 0);
+  const ar = opening ? opening.accountsReceivable.plus(ending.accountsReceivable).div(2) : ending.accountsReceivable;
+  const span = months.length === 1 ? 'month' : `${months.length} months`;
+
+  return {
+    value: ar.div(revenue).times(days),
+    citations: [
+      ...(opening ? [money('A/R at the start (prior month end)', opening.accountsReceivable, 'QBO', addMonths(first, -1))] : []),
+      money(opening ? 'A/R at the end' : `A/R at ${span === 'month' ? 'month' : 'period'} end`, ending.accountsReceivable, 'QBO', last),
+      ...(opening ? [money('Average A/R', ar, 'Derived')] : []),
+      money(`Revenue for the ${span}`, revenue, 'QBO', last),
+      { label: `Days in the ${span}`, value: String(days), source: 'Derived' },
+    ],
+    components: { accountsReceivable: ar, revenue, days: new Decimal(days) },
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Finance (8) — source: QuickBooks Online
 // ---------------------------------------------------------------------------
@@ -417,33 +469,56 @@ const financeDefinitions: KpiDefinition[] = [
     workbookLabel: 'Daily Sales Outstanding',
     name: 'Days Sales Outstanding',
     category: 'finance',
-    definition: 'How long it takes ARG to collect what it has billed.',
+    definition: 'How long it takes ARG to collect what it has billed: monthly DSO.',
     formula: '(A/R at month end ÷ revenue for the month) × days in month',
     sourceSystem: 'QuickBooks Online',
     format: 'days',
     higherIsBetter: false,
     refreshCadence: 'Daily while the month is open',
-    specReference: '§6 Finance',
-    notes: 'Days in month is actual calendar days, not 30.',
-    compute: (input) => {
-      const scope = balanceSheetScope(input);
-      if (scope) return { value: null, unavailable: scope, citations: [] };
-
-      const { period, bundle, divisions, isConsolidated } = input;
-      const bs = balanceSheetFor(bundle, period.month, divisions, isConsolidated);
-      if (!bs) return unavailable('NO_DATA', 'No balance sheet loaded for this period.');
-      const pl = sumPl(bundle, period.month, divisions);
-
-      return {
-        value: safeDiv(bs.accountsReceivable, pl.revenue).times(period.daysInMonth),
-        citations: [
-          money('A/R at month end', bs.accountsReceivable, 'QBO', period.month),
-          money('Revenue for the month', pl.revenue, 'QBO', period.month),
-          { label: 'Days in month', value: String(period.daysInMonth), source: 'Derived' },
-        ],
-        components: { accountsReceivable: bs.accountsReceivable, revenue: pl.revenue },
-      };
-    },
+    specReference: '§6 Finance; Westport DSO note, December 2026',
+    notes:
+      'Days in month is actual calendar days (28–31), not 30. Revenue is QuickBooks Total Income — ARG bills on account, so it stands for net credit sales. With no revenue in the month DSO is N/A, never 0.',
+    compute: (input) => dsoOver(input, [input.period.month], 'ending'),
+  },
+  {
+    id: 'dso_rolling_3m',
+    name: 'DSO (rolling 3 months)',
+    category: 'finance',
+    definition: 'DSO over the last three months, which smooths a single month’s billing swings.',
+    formula: '(A/R at the end of the 3 months ÷ revenue for the 3 months) × days in the 3 months (89–92)',
+    sourceSystem: 'QuickBooks Online',
+    format: 'days',
+    higherIsBetter: false,
+    refreshCadence: 'Daily while the month is open',
+    specReference: 'Westport DSO note, December 2026',
+    notes: 'The three months end with the reporting month. N/A when the three months have no revenue or one of them has no P&L loaded.',
+    compute: (input) => dsoOver(input, input.period.trailingThreeMonths, 'ending'),
+  },
+  {
+    id: 'dso_avg_ar',
+    name: 'DSO (monthly, average A/R)',
+    category: 'finance',
+    definition: 'Monthly DSO on the average of opening and closing A/R, which steadies it when A/R moves sharply within the month.',
+    formula: '(((A/R at prior month end + A/R at month end) ÷ 2) ÷ revenue for the month) × days in month',
+    sourceSystem: 'QuickBooks Online',
+    format: 'days',
+    higherIsBetter: false,
+    refreshCadence: 'Daily while the month is open',
+    specReference: 'Westport DSO note, December 2026 (alternative)',
+    compute: (input) => dsoOver(input, [input.period.month], 'average'),
+  },
+  {
+    id: 'dso_rolling_3m_avg_ar',
+    name: 'DSO (rolling 3 months, average A/R)',
+    category: 'finance',
+    definition: 'Rolling three-month DSO on the average of A/R at the start and the end of the three months.',
+    formula: '(((A/R before the 3 months + A/R at their end) ÷ 2) ÷ revenue for the 3 months) × days in the 3 months',
+    sourceSystem: 'QuickBooks Online',
+    format: 'days',
+    higherIsBetter: false,
+    refreshCadence: 'Daily while the month is open',
+    specReference: 'Westport DSO note, December 2026 (alternative)',
+    compute: (input) => dsoOver(input, input.period.trailingThreeMonths, 'average'),
   },
   {
     id: 'dpo',
@@ -500,6 +575,7 @@ const financeDefinitions: KpiDefinition[] = [
       const bs = balanceSheetFor(bundle, period.month, divisions, isConsolidated);
       if (!bs) return unavailable('NO_DATA', 'No balance sheet loaded for this period.');
       const pl = sumPl(bundle, period.month, divisions);
+      if (!pl.revenue.gt(0)) return unavailable('NO_DATA', DSO_NO_SALES);
 
       const dso = safeDiv(bs.accountsReceivable, pl.revenue).times(period.daysInMonth);
       const dpo = safeDiv(bs.accountsPayable, pl.cogs).times(period.daysInMonth);

@@ -21,7 +21,7 @@ import {
 import { preferredBudgetScenario } from '@/lib/semantic/registry';
 import { divisionGroups, groupLabel } from '@/lib/division-groups';
 import { formatNumber } from '@/lib/format';
-import { formatMonth, formatMonthShort, monthRange, type MonthKey } from '@/lib/semantic/periods';
+import { addMonths, formatMonth, formatMonthShort, monthRange, type MonthKey } from '@/lib/semantic/periods';
 
 /**
  * §9.2 — the Finance dashboard.
@@ -156,6 +156,35 @@ export interface WorkingCapitalBlock {
   runwayTrailing: number | null;
 }
 
+/** One DSO figure with the working behind it, so it can be checked by hand. */
+export interface DsoFigure {
+  /** Days, or null for N/A (no sales, or the data is not loaded). */
+  value: number | null;
+  /** Why it is N/A, in words. */
+  unavailable: string | null;
+  /** A/R used: at the end, or the average of start and end. */
+  ar: number | null;
+  /** Net credit sales (QuickBooks Total Income) over the months. */
+  sales: number | null;
+  days: number | null;
+  /** The months it covers, e.g. "Nov 2026" or "Sep – Nov 2026". */
+  months: string;
+}
+
+/**
+ * Days sales outstanding, per Westport's DSO note (December 2026): monthly and
+ * rolling three-month, each on A/R at the end and on average A/R.
+ */
+export interface DsoBlock {
+  unavailable?: string;
+  monthly: DsoFigure;
+  rolling3m: DsoFigure;
+  monthlyAvgAr: DsoFigure;
+  rolling3mAvgAr: DsoFigure;
+  /** The twelve months to the selected month: monthly and rolling 3-month DSO. */
+  trend: Array<{ x: string; xLabel: string; monthly: number | null; rolling3m: number | null }>;
+}
+
 export interface TenXRow {
   label: string;
   higherIsBetter: boolean;
@@ -232,7 +261,14 @@ export interface FinanceViewModel {
   balanceSheet: BalanceSheetRow[] | null;
   balanceCheck: { difference: number; passes: boolean } | null;
   balanceSheetUnavailable?: string;
-  aging: { ar: AgingBlock | null; ap: AgingBlock | null; note: string | null };
+  dso: DsoBlock;
+  aging: {
+    ar: AgingBlock | null;
+    ap: AgingBlock | null;
+    note: string | null;
+    /** Each month-end A/R aging snapshot QuickBooks pulls have kept, oldest first. */
+    arHistory: Array<{ x: string; xLabel: string } & Record<string, number | string | null>>;
+  };
   tenX: { rows: TenXRow[]; source: string | null } | null;
   /** Each division beside ARG Total. Only at ARG Total, where there is more than one. */
   divisionBreakdown: DivisionBreakdownRow[] | null;
@@ -762,6 +798,39 @@ export function loadFinance(
         runwayTrailing: null,
       };
 
+  // --- Days sales outstanding (Westport DSO note, December 2026) -----------
+  const dsoFigure = (id: string, month: MonthKey = period.month): DsoFigure => {
+    const result = resolveKpi(session, id, divisionCode, { month });
+    const parts = (result.components ?? {}) as Record<string, Decimal | undefined>;
+    const span = id.startsWith('dso_rolling_3m') ? monthRange(addMonths(month, -2), month) : [month];
+    return {
+      value: num(result.value),
+      unavailable: result.unavailable?.detail ?? null,
+      ar: parts.accountsReceivable ? parts.accountsReceivable.toNumber() : null,
+      sales: parts.revenue ? parts.revenue.toNumber() : null,
+      days: parts.days ? parts.days.toNumber() : null,
+      months:
+        span.length === 1
+          ? formatMonthShort(span[0]!)
+          : `${formatMonthShort(span[0]!)} – ${formatMonthShort(span[span.length - 1]!)}`,
+    };
+  };
+  const dsoBlock: DsoBlock = {
+    ...(balanceSheetAvailable ? {} : { unavailable: balanceSheetUnavailable }),
+    monthly: dsoFigure('dso'),
+    rolling3m: dsoFigure('dso_rolling_3m'),
+    monthlyAvgAr: dsoFigure('dso_avg_ar'),
+    rolling3mAvgAr: dsoFigure('dso_rolling_3m_avg_ar'),
+    trend: balanceSheetAvailable
+      ? period.trailingTwelveMonths.map((month) => ({
+          x: month,
+          xLabel: formatMonthShort(month),
+          monthly: num(resolveKpi(session, 'dso', divisionCode, { month }).value),
+          rolling3m: num(resolveKpi(session, 'dso_rolling_3m', divisionCode, { month }).value),
+        }))
+      : [],
+  };
+
   let balanceSheet: BalanceSheetRow[] | null = null;
   let balanceCheck: FinanceViewModel['balanceCheck'] = null;
 
@@ -989,6 +1058,7 @@ export function loadFinance(
     },
     tieOut,
     workingCapital,
+    dso: dsoBlock,
     balanceSheet,
     balanceCheck,
     balanceSheetUnavailable,
@@ -1075,6 +1145,32 @@ function loadAging(
 
   const ar = block('AR');
   const ap = block('AP');
+
+  // Every month-end A/R aging snapshot kept, for the trend (Westport's DSO note:
+  // track the 30/60/90/90+ buckets monthly).
+  const snapshotMonths = isConsolidated
+    ? [...bundle.company.keys()].filter((k) => k.startsWith('AR_AGING|')).map((k) => k.split('|')[1]!)
+    : [...bundle.agingBuckets.keys()]
+        .filter((k) => k.endsWith('|AR') && divisions.includes(k.split('|')[1]!))
+        .map((k) => k.split('|')[0]!);
+  const arHistory = [...new Set(snapshotMonths)].sort().slice(-12).map((month) => {
+    const row: { x: string; xLabel: string } & Record<string, number | string | null> = {
+      x: month,
+      xLabel: formatMonthShort(month as MonthKey),
+    };
+    const company = isConsolidated ? bundle.company.get(`AR_AGING|${month}`) : undefined;
+    for (const [bucket] of AGING_LABELS) {
+      let amount = new Decimal(0);
+      if (company) amount = company.get(bucket) ?? amount;
+      else {
+        for (const division of divisions) {
+          amount = amount.plus(bundle.agingBuckets.get(`${month}|${division}|AR`)?.get(bucket) ?? 0);
+        }
+      }
+      row[bucket] = amount.toNumber();
+    }
+    return row;
+  });
   const note =
     ar || ap
       ? `Aging is the position on the date shown, built from open invoices and bills in QuickBooks. ` +
@@ -1082,5 +1178,5 @@ function loadAging(
         (isConsolidated ? '.' : ' — and invoices without a class are only in ARG Total.')
       : null;
 
-  return { ar, ap, note };
+  return { ar, ap, note, arHistory };
 }

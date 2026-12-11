@@ -1,4 +1,5 @@
-import { deniesFinancials } from '@/lib/auth/access';
+import { deniesRevenueMix } from '@/lib/auth/access';
+import { seesFinancials } from '@/lib/auth/pages';
 import { getSessionUser } from '@/lib/auth/session';
 import { getDb } from '@/lib/db/client';
 import * as t from '@/lib/db/schema';
@@ -18,7 +19,7 @@ export const maxDuration = 120;
  */
 export async function GET(request: Request) {
   const user = await getSessionUser();
-  const denied = deniesFinancials(user);
+  const denied = deniesRevenueMix(user);
   if (denied || !user) return denied ?? new Response('Your session has expired.', { status: 401 });
 
   const params = new URL(request.url).searchParams;
@@ -41,10 +42,11 @@ export async function GET(request: Request) {
   const mix = await loadRevenueMix(db, session, { months, divisionCode: division });
   if (mix.unavailable) return new Response(mix.unavailable, { status: 409 });
 
-  // P&L revenue for the same months, per business line, to reconcile against.
+  // P&L revenue for the same months, per business line, to reconcile against —
+  // only for people who also have the P&L (Finance); otherwise left blank.
   const plRevenue = new Map<string, number>();
   const loaded = months.filter((month) => hasPl(session.bundle, month, session.visibleDivisions));
-  if (loaded.length === months.length) {
+  if (seesFinancials(user) && loaded.length === months.length) {
     for (const line of mix.lines) {
       if (session.visibleDivisions.includes(line.key)) {
         plRevenue.set(line.key, sumPlOverMonths(session.bundle, months, [line.key]).revenue.toNumber());
