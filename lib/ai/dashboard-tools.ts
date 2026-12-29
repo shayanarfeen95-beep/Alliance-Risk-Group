@@ -1,7 +1,7 @@
 import 'server-only';
 import { KPI_REGISTRY } from '@/lib/semantic/registry';
 import { monthsInRange, resolveRange } from '@/lib/dashboards/range';
-import { seesFinancials, seesRevenueMix } from '@/lib/auth/pages';
+import { dataFromPages, userPages } from '@/lib/auth/pages';
 import {
   dashboardHref,
   dashboardSpecJsonSchema,
@@ -12,7 +12,7 @@ import {
   type Widget,
 } from '@/lib/dashboards/custom/spec';
 import { runDashboard } from '@/lib/dashboards/custom/engine';
-import { createDashboard, listDashboards, updateDashboard, type StoredDashboard } from '@/lib/dashboards/custom/store';
+import { canEditDashboard, createDashboard, deleteDashboard, listDashboards, updateDashboard, type StoredDashboard } from '@/lib/dashboards/custom/store';
 import type { ToolContext, ToolDefinition } from './tools';
 
 /**
@@ -74,10 +74,12 @@ const describe = (dashboard: StoredDashboard) => ({
   filters: dashboard.spec.filters,
   link: dashboardHref(dashboard),
   builtByAssistant: dashboard.createdByAgent,
+  createdBy: dashboard.createdByName,
+  created: dashboard.createdAt.toISOString().slice(0, 10),
 });
 
 const GUIDE =
-  'Design like a BI analyst: lead with 2–4 headline numbers (kpi widgets, or deals widgets with groupBy none) at width third; then the charts that answer the question at half or twoThirds; then tables and deal lists at full width. 6–12 widgets. Use deals widgets for anything about HubSpot deals (bookings, pipeline, salespeople, lead sources, stages, Line of Business): status won + dateField closedate = bookings; status open = pipeline; dateField createdate = new deals. Use kpi/trend widgets for registry KPIs (call list_kpis if unsure of ids), pl for the P&L and revenueMix for existing revenue / growth / new logos — those last two and QuickBooks KPIs only for people with QuickBooks access. Put a person, Line of Business, source or pipeline asked about into filters so every widget follows it. Give every widget a clear title.';
+  'Design like a BI analyst: lead with 2–4 headline numbers (kpi widgets, or deals widgets with groupBy none) at width third; then the charts that answer the question at half or twoThirds; then tables and deal lists at full width. 6–12 widgets. Use deals widgets for anything about HubSpot deals (bookings, pipeline, salespeople, lead sources, stages, Line of Business): status won + dateField closedate = bookings; status open = pipeline; dateField createdate = new deals. Use kpi/trend widgets for registry KPIs (call list_kpis if unsure of ids), pl for the P&L and revenueMix for existing revenue / growth / new logos — those last two and QuickBooks KPIs only for people with QuickBooks access. Use accountBilling for what QuickBooks billed on accounts or on a salesperson\'s accounts: it covers every HubSpot account at any stage, so never write a text widget saying an account must be won first, and never put figures or explanations of missing data in a text widget. Put a person, Line of Business, source or pipeline asked about into filters so every widget follows it. Give every widget a clear title.';
 
 export const buildDashboard: ToolDefinition = {
   name: 'build_dashboard',
@@ -101,7 +103,7 @@ export const buildDashboard: ToolDefinition = {
     } catch (error) {
       return { result: { saved: false, error: error instanceof Error ? error.message : String(error), fix: 'Correct the widgets and call build_dashboard again.' } };
     }
-    const access = { pl: seesFinancials(context.user), revenueMix: seesRevenueMix(context.user) };
+    const access = dataFromPages(userPages(context.user));
     const dropped = spec.widgets
       .filter((widget) => !widgetAllowed(widget.type, access))
       .map((widget) => widget.title ?? widget.type);
@@ -230,4 +232,46 @@ export const listDashboardsTool: ToolDefinition = {
   },
 };
 
-export const DASHBOARD_TOOLS = [buildDashboard, updateDashboardTool, listDashboardsTool];
+export const deleteDashboardTool: ToolDefinition = {
+  name: 'delete_dashboard',
+  description:
+    'Delete saved dashboards for good. Two steps: call it with the names or ids and confirmed false to see exactly what would go, tell the person, and call it again with confirmed true only after they have said yes in their next message. Only a dashboard\'s author, an administrator or the CFO can delete it.',
+  input_schema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['dashboards'],
+    properties: {
+      dashboards: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 30, description: 'Dashboard ids (best) or exact names, from list_dashboards.' },
+      confirmed: { type: 'boolean', description: 'True only when the person has explicitly agreed to delete these dashboards.' },
+    },
+  },
+  async run(input, context) {
+    const all = await listDashboards(context.db, context.user);
+    const wanted = (Array.isArray(input.dashboards) ? input.dashboards : []).map((ref) => String(ref).trim().toLowerCase());
+    // Exact ids or names only: a near match is not good enough to delete on.
+    const found = all.filter((d) => wanted.includes(d.id) || wanted.includes(d.name.toLowerCase()));
+    const missing = wanted.filter((ref) => !found.some((d) => d.id === ref || d.name.toLowerCase() === ref));
+    const allowed = found.filter((d) => canEditDashboard(context.user, d));
+    const list = (items: StoredDashboard[]) =>
+      items.map((d) => ({ id: d.id, name: d.name, by: d.createdByName, builtByAssistant: d.createdByAgent, created: d.createdAt.toISOString().slice(0, 10) }));
+    if (input.confirmed !== true) {
+      return {
+        result: {
+          deleted: false,
+          wouldDelete: list(allowed),
+          notAllowed: list(found.filter((d) => !allowed.includes(d))),
+          notFound: missing,
+          instruction: 'Name each dashboard that would be deleted and ask the person to confirm. Nothing has been deleted.',
+        },
+        activity: `Checked ${allowed.length} dashboard${allowed.length === 1 ? '' : 's'} before deleting`,
+      };
+    }
+    for (const dashboard of allowed) await deleteDashboard(context.db, context.user, dashboard.id);
+    return {
+      result: { deleted: true, removed: list(allowed), notAllowed: list(found.filter((d) => !allowed.includes(d))), notFound: missing },
+      activity: `Deleted ${allowed.length} dashboard${allowed.length === 1 ? '' : 's'}`,
+    };
+  },
+};
+
+export const DASHBOARD_TOOLS = [buildDashboard, updateDashboardTool, listDashboardsTool, deleteDashboardTool];

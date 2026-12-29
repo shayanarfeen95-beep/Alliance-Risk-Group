@@ -28,7 +28,10 @@ import {
 } from '@/lib/semantic/facts';
 import { connectorStatuses, getConnector, type SourceSystemCode } from '@/lib/connectors';
 import { executeViewSpec, viewSpecJsonSchema, ViewSpecError } from './viewspec';
+import { evidenceNumbers } from './figure-check';
 import { loadRevenueMix, sumLines } from '@/lib/billing/revenue-mix';
+import { loadOwnerAccounts, STANDING_LABEL } from '@/lib/billing/by-owner';
+import { accountsAcross, accountsIn, classificationOf, MIX_BUCKET_LABELS, MIX_BUCKETS } from '@/lib/billing/mix-accounts';
 import { divisionGroups, groupLabel } from '@/lib/division-groups';
 import { SHAREPOINT_TOOLS, confirmSharePointPlan } from './sharepoint-tools';
 import { DASHBOARD_TOOLS } from './dashboard-tools';
@@ -73,6 +76,8 @@ export interface ToolContext {
   user: SessionUser;
   session: SemanticSession;
   conversationId: string | null;
+  /** Tool results and the user's own words so far: the figures `calculate` may use. */
+  evidence?: string[];
 }
 
 export interface ToolOutcome {
@@ -1820,7 +1825,7 @@ const getLeadershipReview: ToolDefinition = {
 const getRevenueMix: ToolDefinition = {
   name: 'get_revenue_mix',
   description:
-    'The revenue picture by business line (QuickBooks classes grouped into ARG divisions such as SHRC, LITS, Claims, plus groups such as Process Service = TP + LITS), for any months, in three parts that add up to revenue: EXISTING REVENUE (base) = what customers who had billed ARG before the period billed in the same calendar months last year; EXISTING GROWTH = what they bill now minus that base, NET (billing more, minus billing less, minus lost) — can be negative; NEW LOGOS = true net new, customers that never billed ARG in any line before the period. Also the gross detail (billing more / billing less / lost / cross-sell), month by month, the new-logo customers with their first-ever billing month, the customers growing and declining most, and a per-customer lookup. A customer is a QuickBooks account number: renamed or duplicate records under one number (e.g. 9663 Centrica / SmartWatt) count as one. Calendar-month comparisons, never rolling 12 months. From QuickBooks Income by Customer, accrual basis. Use for "existing vs new revenue", "how much of SHRC revenue is new business", "growth from existing clients", "net new by division for the 2027 budget", whether a given customer is new or existing, and for the customer list behind any of these. The page has a Customer spreadsheet download with every customer.',
+    'The revenue picture by business line (QuickBooks classes grouped into ARG divisions such as SHRC, LITS, Claims, plus groups such as Process Service = TP + LITS), for any months, in three parts that add up to revenue: EXISTING REVENUE (base) = what customers already in QuickBooks before the period billed in the same calendar months last year; EXISTING GROWTH = what they bill now minus that base, NET (billing more, minus billing less, minus lost) — can be negative; NEW LOGOS = accounts set up in QuickBooks inside the period that were not there before and had never billed. Also the gross detail (billing more / billing less / lost / cross-sell), month by month, the new-logo customers with their first-ever billing month, the customers growing and declining most, and a per-customer lookup. Records with the same QuickBooks account number (e.g. 9663 Centrica / SmartWatt) or the same name count as one customer. Pass bucket to list the accounts in one part (new logos, existing revenue or existing growth) for a business line, each with the reason it is there, its QuickBooks set-up date and first billing month. Calendar-month comparisons, never rolling 12 months. From QuickBooks Income by Customer, accrual basis. Use for "existing vs new revenue", "how much of SHRC revenue is new business", "growth from existing clients", "net new by division for the 2027 budget", whether a given customer is new or existing, and for the customer list behind any of these. The page has a Customer spreadsheet download with every customer.',
   input_schema: {
     type: 'object',
     additionalProperties: false,
@@ -1828,6 +1833,7 @@ const getRevenueMix: ToolDefinition = {
       from: { type: 'string', description: 'First month, YYYY-MM. Defaults to January of the reporting year.' },
       to: { type: 'string', description: 'Last month, YYYY-MM. Defaults to the reporting month.' },
       division: { type: 'string', description: 'A division code or name (e.g. "SHRC"); omit for every business line.' },
+      bucket: { type: 'string', enum: ['new', 'base', 'growth'], description: 'Lists the accounts in this part, with reasons: new = new logos, base = existing revenue, growth = existing growth. Combine with division, which here may also be a group such as "Process Service".' },
       customer: { type: 'string', description: 'A customer name or QuickBooks account number (or part of one): returns how that customer is classified in each business line (existing / new logo / lost), its first-ever billing month and every QuickBooks record counted with it.' },
     },
   },
@@ -1855,7 +1861,20 @@ const getRevenueMix: ToolDefinition = {
           (d) => d.divisionCode.toLowerCase() === wanted || d.divisionName.toLowerCase().includes(wanted),
         )?.divisionCode ?? null
       : null;
+    const group =
+      wanted && !division
+        ? divisionGroups(context.session.bundle.config, context.session.visibleDivisions).find((g) => g.name.toLowerCase().includes(wanted))
+        : undefined;
+    if (wanted && !division && !group) {
+      return {
+        result: {
+          available: false,
+          explanation: `There is no business line called "${input.division}". They are: ${context.session.bundle.divisions.map((d) => `${d.divisionCode} (${d.divisionName})`).join(', ')}.`,
+        },
+      };
+    }
     const mix = await loadRevenueMix(context.db, context.session, { months, divisionCode: division });
+    const fromMonth = from.slice(0, 7);
     const money = (value: number) => formatNumber(value, 'currency');
     const line = (row: (typeof mix.lines)[number]) => ({
       businessLine: row.label,
@@ -1881,7 +1900,33 @@ const getRevenueMix: ToolDefinition = {
       ...(c.alsoIncludes.length ? { sameAccountNumberAlso: c.alsoIncludes } : {}),
       businessLine: c.line,
       revenue: money(c.revenue),
+      setUpInQuickBooks: c.setUpOn ?? 'not read yet',
+      ...(c.possibleMatch ? { possibleDuplicateOf: c.possibleMatch } : {}),
     });
+    const bucket = MIX_BUCKETS.find((id) => id === input.bucket);
+    const bucketAccounts = bucket
+      ? (() => {
+          const label = group ? groupLabel(group) : (division ?? 'ARG Total');
+          const all = accountsIn(accountsAcross(mix.customers, group ? group.divisions : null, label), bucket, fromMonth);
+          return {
+            part: MIX_BUCKET_LABELS[bucket],
+            businessLine: label,
+            accounts: all.length,
+            total: money(all.reduce((sum, row) => sum + row.amount, 0)),
+            listed: Math.min(all.length, 60),
+            rows: all.slice(0, 60).map((row) => ({
+              account: row.name,
+              amount: money(row.amount),
+              thisPeriod: money(row.revenue),
+              sameMonthsLastYear: money(row.priorYear),
+              setUpInQuickBooks: row.setUpOn ?? 'not read yet',
+              firstBilled: row.firstMonth,
+              why: row.reason,
+              ...(row.possibleMatch ? { possibleDuplicateOf: row.possibleMatch } : {}),
+            })),
+          };
+        })()
+      : null;
     return {
       result: {
         period: `${from.slice(0, 7)} to ${to.slice(0, 7)}`,
@@ -1889,7 +1934,14 @@ const getRevenueMix: ToolDefinition = {
         customerHistoryFrom: mix.historyFrom,
         monthsOfHistoryBeforePeriod: mix.monthsOfHistory,
         rule:
-          'Customer = QuickBooks account number (records sharing a number count once; jobs count as parent). New logo = no income in ANY business line in any loaded month before the period (history from customerHistoryFrom). Existing revenue (base) = existing customers\' revenue in the same calendar months last year; existing growth = their revenue now minus that base (net: billing more − billing less − lost). Existing revenue + existing growth + new logos = revenue, for every line and month. ARG Total nets each customer across lines.',
+          'Customer = QuickBooks records sharing an account number or a name, counted once; jobs count as parent. ' +
+          (mix.setUpDatesLoaded
+            ? 'New logo = first set up in QuickBooks inside the period, with no income in ANY business line before it. A customer set up earlier that bills for the first time now is existing growth.'
+            : 'New logos are PROVISIONAL: QuickBooks set-up dates have not been read yet, so a customer billing for the first time counts as new. Say so, and that pulling QuickBooks Customers in Admin applies the set-up date.') +
+          '  Existing revenue (base) = existing customers\' revenue in the same calendar months last year; existing growth = their revenue now minus that base (net: billing more − billing less − lost). Existing revenue + existing growth + new logos = revenue, for every line and month. ARG Total nets each customer across lines.',
+        ...(bucketAccounts ? { accountsInPart: bucketAccounts } : {}),
+        firstBilledThisPeriodButSetUpEarlier: { customers: mix.firstBilledSetUpEarlier.customers, revenue: money(mix.firstBilledSetUpEarlier.revenue), countedAs: 'existing growth' },
+        newLogosThatMayBeDuplicates: { customers: mix.possibleDuplicates.customers, revenue: money(mix.possibleDuplicates.revenue) },
         total: line(mix.total),
         byBusinessLine: mix.lines.map(line),
         groups: divisionGroups(context.session.bundle.config, mix.lines.map((l) => l.key)).map((group) =>
@@ -1919,6 +1971,7 @@ const getRevenueMix: ToolDefinition = {
                       classification: c.kind === 'new' ? 'new logo' : c.kind === 'lost' ? 'existing, no revenue this period' : 'existing',
                       sameMonthsLastYear: money(c.priorYear),
                       firstEverBilled: c.firstMonth,
+                      why: classificationOf(c, fromMonth),
                     }))
                   : `No customer matching "${input.customer}" billed in the period or the same months last year.`;
               })(),
@@ -1928,6 +1981,183 @@ const getRevenueMix: ToolDefinition = {
       activity: `Split revenue into existing base, growth and new logos, ${from.slice(0, 7)} to ${to.slice(0, 7)}`,
       citations: [{ label: 'Revenue (Income by Customer)', value: String(Math.round(mix.total.total)), source: 'QBO' }],
     };
+  },
+};
+
+/**
+ * What was billed on a salesperson's accounts, at any deal stage. Westport,
+ * December 2026, for Petrina Reynolds's accounts: "does the stage not matter as
+ * long as they are in HubSpot listed?"
+ */
+const getBillingByAccount: ToolDefinition = {
+  name: 'get_billing_by_account',
+  description:
+    'What QuickBooks billed each HubSpot account in a period, WHATEVER STAGE its deals are at (open, won, lost, or no deal at all). An account is a salesperson\'s when they own a deal on it or own the company in HubSpot. Use this for "what was billed on Petrina\'s accounts", "is Morgan & Morgan billing", "which of her accounts have no billing". Returns per account: HubSpot stages, the matched QuickBooks customer and how it was matched, billed in the period, same period last year, last invoice; and for accounts with no QuickBooks customer, why, with similar names. For booked versus billed since the win, use get_account_billing instead.',
+  input_schema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      salesperson: { type: 'string', description: 'Name or part of it. Omit for every account.' },
+      account: { type: 'string', description: 'Account or QuickBooks customer name, or part of it.' },
+      from: { type: 'string', description: 'YYYY-MM or YYYY-MM-DD. Defaults to January 1 of this year.' },
+      to: { type: 'string', description: 'YYYY-MM or YYYY-MM-DD, inclusive. Defaults to today.' },
+      lineOfBusiness: { type: 'string', description: 'e.g. "Background Checks".' },
+      only: { type: 'string', enum: ['billed', 'not_billed', 'unmatched'], description: 'Keep only accounts billed in the period, matched but not billed, or with no QuickBooks customer.' },
+      limit: { type: 'integer', minimum: 1, maximum: 150 },
+    },
+  },
+  async run(input, context) {
+    if (!context.session.consolidatedAvailable) {
+      return { result: { available: false, explanation: 'Billing by customer covers the whole company and is available only to people who can see ARG Total.' } };
+    }
+    const now = new Date();
+    const start = dayBound(input.from, false) ?? new Date(Date.UTC(now.getUTCFullYear(), 0, 1));
+    const end = dayBound(input.to, true) ?? new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
+    let owner: string | null = null;
+    if (typeof input.salesperson === 'string' && input.salesperson.trim()) {
+      const wanted = input.salesperson.trim().toLowerCase();
+      const names = [...new Set(context.session.bundle.deals.map((deal) => deal.ownerName ?? 'Unassigned'))].sort();
+      const hits = names.filter((name) => name.toLowerCase() === wanted);
+      const near = hits.length ? hits : names.filter((name) => name.toLowerCase().includes(wanted));
+      if (near.length !== 1) {
+        return {
+          result: {
+            available: false,
+            explanation: near.length ? `Several salespeople match "${input.salesperson}": ${near.join(', ')}. Ask which one.` : `Nobody called "${input.salesperson}" owns a deal in HubSpot.`,
+            salespeople: near.length ? near : names,
+          },
+        };
+      }
+      owner = near[0]!;
+    }
+    const model = await loadOwnerAccounts(context.db, context.session, {
+      owners: owner ? [owner] : null,
+      start,
+      endExclusive: end,
+      linesOfBusiness: typeof input.lineOfBusiness === 'string' ? [input.lineOfBusiness] : null,
+    });
+    if (model.unavailable) {
+      return { result: { available: false, explanation: model.unavailable, instruction: 'Say this is not available yet and why. Do not estimate billing.' } };
+    }
+    const needle = typeof input.account === 'string' ? input.account.trim().toLowerCase() : '';
+    const rows = model.rows.filter((row) => {
+      if (needle && ![row.account, row.match.customerName ?? ''].some((name) => name.toLowerCase().includes(needle))) return false;
+      if (input.only === 'billed') return row.billed !== 0;
+      if (input.only === 'not_billed') return Boolean(row.match.customerId) && row.billed === 0;
+      if (input.only === 'unmatched') return !row.match.customerId;
+      return true;
+    });
+    const money = (value: number) => formatNumber(value, 'currency');
+    const seen = new Set<string>();
+    const counted = rows.filter((row) => !row.billingKey || (!seen.has(row.billingKey) && Boolean(seen.add(row.billingKey))));
+    const limit = typeof input.limit === 'number' ? Math.min(150, Math.max(1, input.limit)) : 60;
+    return {
+      result: {
+        available: true,
+        salesperson: owner ?? 'everyone',
+        period: `${start.toISOString().slice(0, 10)} – ${new Date(end.getTime() - 86_400_000).toISOString().slice(0, 10)}`,
+        rule: 'Deal stage does not matter: every account the salesperson holds in HubSpot is included. Billed = QuickBooks invoices less credit memos, excluding sales tax.',
+        accounts: rows.length,
+        matchedToQuickBooks: rows.filter((row) => row.match.customerId).length,
+        notMatched: rows.filter((row) => !row.match.customerId).length,
+        billed: money(counted.reduce((sum, row) => sum + row.billed, 0)),
+        samePeriodLastYear: money(counted.reduce((sum, row) => sum + row.billedPriorYear, 0)),
+        ...(model.priorYearPartial ? { lastYearNote: `Invoices are held only from ${model.invoicesFrom}, so last year is partial.` } : {}),
+        listed: Math.min(rows.length, limit),
+        rows: rows.slice(0, limit).map((row) => ({
+          account: row.account,
+          hubspotStages: row.stages.length ? row.stages : [STANDING_LABEL[row.standing]],
+          quickBooksCustomer: row.match.customerName,
+          matchedBy: row.match.method,
+          ...(row.match.customerId
+            ? { billed: money(row.billed), samePeriodLastYear: money(row.billedPriorYear), lastInvoice: row.lastInvoice }
+            : { billed: 'unknown: not matched', whyNotMatched: row.match.reason ?? 'Marked in Admin as having no QuickBooks customer.', similarCustomers: row.match.suggestions.map((s) => s.name) }),
+          ...(row.countedWith ? { sameQuickBooksCustomerAs: row.countedWith } : {}),
+        })),
+        page: '/accounts?view=all',
+        instruction:
+          'Never say an account must be closed won before billing shows. For an unmatched account say it has no matched QuickBooks customer yet, name the similar customers, and say an administrator or the CFO can choose the right one on Account billing → All HubSpot accounts.',
+      },
+      activity: `Read QuickBooks billing for ${owner ? `${owner}'s` : 'the'} ${rows.length} account${rows.length === 1 ? '' : 's'}`,
+      link: { href: `/accounts?${new URLSearchParams({ view: 'all', ...(owner ? { owner } : {}) }).toString()}`, label: 'Open billing by account' },
+    };
+  },
+};
+
+/**
+ * Arithmetic, done by code on figures a tool returned. The model is told never
+ * to calculate; without this it had nowhere to go for "what share is that" and
+ * either declined or worked it out unseen.
+ */
+const calculate: ToolDefinition = {
+  name: 'calculate',
+  description:
+    'Exact arithmetic on figures other tools ALREADY returned in this conversation: a total, a difference, a percentage change, a share, an average or a ratio. Every input must be a figure a tool returned (or the user typed); anything else is refused. Use it whenever no tool returns the derived number directly. Never do the arithmetic yourself.',
+  input_schema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['operation', 'values'],
+    properties: {
+      operation: {
+        type: 'string',
+        enum: ['sum', 'difference', 'percent_change', 'share', 'average', 'ratio'],
+        description: 'difference = first − second. percent_change = from the second (base) to the first. share = first as a % of second. ratio = first ÷ second.',
+      },
+      values: {
+        type: 'array',
+        minItems: 2,
+        maxItems: 40,
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['label', 'value'],
+          properties: { label: { type: 'string' }, value: { type: 'number', description: 'Exactly as returned, sign included, e.g. 258952 for $258,952.' } },
+        },
+      },
+      format: { type: 'string', enum: ['currency', 'number'], description: 'For sum, difference and average. Default currency.' },
+    },
+  },
+  async run(input, context) {
+    const values = (Array.isArray(input.values) ? (input.values as Array<{ label?: unknown; value?: unknown }>) : []).map((entry) => ({
+      label: String(entry.label ?? ''),
+      value: Number(entry.value),
+    }));
+    if (values.length < 2 || values.some((entry) => !Number.isFinite(entry.value))) {
+      return { result: { ok: false, error: 'Give at least two numeric values.' } };
+    }
+    const known = evidenceNumbers(context.evidence ?? []);
+    const unknown = values.filter((entry) => !known.some((n) => Math.abs(n - Math.abs(entry.value)) <= 0.5));
+    if (unknown.length) {
+      return {
+        result: {
+          ok: false,
+          error: `No tool returned ${unknown.map((entry) => `${entry.label} (${entry.value})`).join(', ')}. Call the tool that returns it first, then calculate.`,
+        },
+      };
+    }
+    const operation = String(input.operation);
+    const numbers = values.map((entry) => new Decimal(entry.value));
+    const [a, b] = [numbers[0]!, numbers[1]!];
+    if (['difference', 'percent_change', 'share', 'ratio'].includes(operation) && numbers.length !== 2) {
+      return { result: { ok: false, error: `${operation} takes exactly two values.` } };
+    }
+    if (['percent_change', 'share', 'ratio'].includes(operation) && b.isZero()) {
+      return { result: { ok: false, error: `${values[1]!.label} is zero, so a ${operation.replace('_', ' ')} is not defined. Say so.` } };
+    }
+    const total = numbers.reduce((sum, n) => sum.plus(n), new Decimal(0));
+    const plain = (n: Decimal) => (input.format === 'number' ? n.toDecimalPlaces(2).toNumber().toLocaleString('en-US') : formatNumber(n.toNumber(), 'currency'));
+    const percent = (n: Decimal) => `${n.times(100).toFixed(1)}%`;
+    const answers: Record<string, () => string> = {
+      sum: () => plain(total),
+      average: () => plain(total.div(numbers.length)),
+      difference: () => plain(a.minus(b)),
+      percent_change: () => percent(a.minus(b).div(b.abs())),
+      share: () => percent(a.div(b)),
+      ratio: () => a.div(b).toFixed(2),
+    };
+    const answer = answers[operation]?.();
+    if (answer === undefined) return { result: { ok: false, error: `Unknown operation ${operation}.` } };
+    return { result: { ok: true, operation, inputs: values, answer }, activity: `Calculated the ${operation.replace('_', ' ')} of ${values.length} figures` };
   },
 };
 
@@ -2141,7 +2371,9 @@ export const AGENT_TOOLS: ToolDefinition[] = [
   findDeals,
   getLeadershipReview,
   getAccountBilling,
+  getBillingByAccount,
   getRevenueMix,
+  calculate,
   ...SHAREPOINT_TOOLS,
   ...DASHBOARD_TOOLS,
   saveViewTool,
@@ -2180,7 +2412,7 @@ type AccessHolder = Pick<SessionUser, 'canViewFinancials' | 'pages'>;
 
 function mayUse(tool: ToolDefinition, user: AccessHolder): boolean {
   if (tool.name === 'get_revenue_mix') return seesRevenueMix(user);
-  if (tool.name === 'get_account_billing') return seesBilling(user);
+  if (tool.name === 'get_account_billing' || tool.name === 'get_billing_by_account') return seesBilling(user);
   if (FINANCIAL_TOOLS.has(tool.name)) return seesFinancials(user);
   return true;
 }

@@ -191,7 +191,71 @@ describe('revenue mix', () => {
     });
     expect(csv).toMatch(/HOW EACH CUSTOMER IS CLASSIFIED/);
     expect(csv).toMatch(/Both \(SHRC \+ LITS\)/);
-    expect(csv).toMatch(/SHRC,Beta,,New logo,2026-01,2026-01,0\.00,2000\.00,0\.00,0\.00,2000\.00,2000\.00,/);
+    expect(csv).toMatch(/SHRC,Beta,,New logo,2026-01,2026-01,0\.00,2000\.00,0\.00,0\.00,2000\.00,,First ever billed 2026-01; QuickBooks set-up date not read yet,,2000\.00,/);
     expect(csv).toMatch(/LITS,Acme,,Existing — new to this line \(cross-sell\)/);
+  });
+
+  it('counts as a new logo only an account set up in QuickBooks inside the period', async () => {
+    const other = await createTestDb();
+    try {
+      await other.db.insert(t.dimQboCustomer).values([
+        // Set up in 2024, first billed in 2026: there before, so growth.
+        { customerId: 'old', displayName: '2000 - Sleeper LLC', active: true, createdOn: '2024-05-01' },
+        // Set up and first billed in 2026: a new logo.
+        { customerId: 'new', displayName: '2100 - Newcomer LLC', active: true, createdOn: '2026-02-03' },
+        // A second record made in 2026 for a client known under another number, same name.
+        { customerId: 'dup-old', displayName: '2200 - Twin, Inc.', active: false, createdOn: '2023-01-01' },
+        { customerId: 'dup-new', displayName: '2201 Twin Inc', active: true, createdOn: '2026-03-01' },
+        // New record, same email domain as an older client: counted as new, but flagged.
+        { customerId: 'ren-old', displayName: '2300 - Harbor Freight Partners', active: true, createdOn: '2022-01-01', emailDomain: 'harbor.com' },
+        { customerId: 'ren-new', displayName: '2301 - HFP Holdings', active: true, createdOn: '2026-01-10', emailDomain: 'harbor.com' },
+      ]);
+      await other.db.insert(t.factCustomerRevenue).values([
+        row('2026-02-01', 'c1', 'SHRC', 'old', 100),
+        row('2026-02-01', 'c1', 'SHRC', 'new', 200),
+        row('2026-03-01', 'c2', 'LITS', 'new', 50),
+        row('2026-03-01', 'c1', 'SHRC', 'dup-new', 400),
+        row('2026-01-01', 'c1', 'SHRC', 'ren-new', 800),
+        row('2025-01-01', 'c1', 'SHRC', 'ren-old', 10),
+      ]);
+      const mix = await loadRevenueMix(other.db, session, { months: ['2026-01-01', '2026-02-01', '2026-03-01'] as never[] });
+      const kind = Object.fromEntries(mix.customers.map((c) => [`${c.customerId}/${c.lineKey}`, c.kind]));
+      expect(kind).toMatchObject({
+        'acct:2000/SHRC': 'existing',
+        'acct:2100/SHRC': 'new',
+        'acct:2100/LITS': 'new',
+        'acct:2200/SHRC': 'existing',
+        'acct:2301/SHRC': 'new',
+      });
+      expect(mix.setUpDatesLoaded).toBe(true);
+      expect(mix.firstBilledSetUpEarlier).toEqual({ customers: 2, revenue: 500 });
+      expect(mix.possibleDuplicates).toEqual({ customers: 1, revenue: 800 });
+      expect(mix.customers.find((c) => c.customerId === 'acct:2301')!.possibleMatch).toMatch(/Harbor Freight.*harbor\.com/);
+
+      // Every bucket's accounts add up to the figure it opens from: line, group and total.
+      const { accountsAcross, accountsIn } = await import('@/lib/billing/mix-accounts');
+      for (const [figures, keys] of [
+        ...mix.lines.map((line) => [line, [line.key]] as const),
+        [mix.total, null] as const,
+      ]) {
+        const accounts = accountsAcross(mix.customers, keys ? [...keys] : null, figures.label);
+        const sum = (bucket: 'new' | 'base' | 'growth') => accountsIn(accounts, bucket, '2026-01').reduce((n, r) => n + r.amount, 0);
+        expect(sum('new')).toBeCloseTo(figures.netNew, 2);
+        expect(sum('base')).toBeCloseTo(figures.existingBase, 2);
+        expect(sum('growth')).toBeCloseTo(figures.existingGrowth, 2);
+      }
+      const total = accountsIn(accountsAcross(mix.customers, null, 'ARG Total'), 'new', '2026-01');
+      expect(total.find((r) => r.customerId === 'acct:2100')).toMatchObject({ amount: 250 });
+      expect(total.find((r) => r.customerId === 'acct:2100')!.reason).toMatch(/Set up in QuickBooks 2026-02-03, inside the period/);
+    } finally {
+      await other.close();
+    }
+  }, 180_000);
+
+  it('answers from memory until something is written, then reads again', async () => {
+    const before = await loadRevenueMix(harness.db, session, { months });
+    await harness.db.insert(t.factCustomerRevenue).values([row('2026-02-01', 'c1', 'SHRC', 'B', 25)]);
+    const after = await loadRevenueMix(harness.db, session, { months });
+    expect(after.total.total - before.total.total).toBe(25);
   });
 });

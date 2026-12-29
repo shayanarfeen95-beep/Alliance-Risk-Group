@@ -61,6 +61,27 @@ describe('the dashboard spec', () => {
   });
 });
 
+describe('deleting through the assistant', () => {
+  it('names what would go first, and deletes only once confirmed', async () => {
+    const { toolByName } = await import('@/lib/ai/tools');
+    const session = await openSemanticSession(harness.db, cfo, month);
+    const context = { db: harness.db, user: cfo, session, conversationId: null };
+    const made = await createDashboard(harness.db, cfo, { name: 'Stray test', spec: { widgets: [] } });
+    const tool = toolByName('delete_dashboard', cfo)!;
+
+    const asked = await tool.run({ dashboards: ['Stray test'] }, context);
+    expect(asked.result).toMatchObject({ deleted: false, wouldDelete: [{ id: made.id }] });
+    expect(await getDashboard(harness.db, cfo, made.id)).not.toBeNull();
+
+    // Part of a name is not enough to delete on.
+    const near = await tool.run({ dashboards: ['Stray'], confirmed: true }, context);
+    expect(near.result).toMatchObject({ removed: [], notFound: ['stray'] });
+
+    await tool.run({ dashboards: [made.id], confirmed: true }, context);
+    expect(await getDashboard(harness.db, cfo, made.id)).toBeNull();
+  });
+});
+
 describe('running a dashboard', () => {
   it('resolves a headline KPI exactly as the KPI registry does, summed over the period', async () => {
     const months = [month];
@@ -76,7 +97,7 @@ describe('running a dashboard', () => {
       const result = await run(template.spec, cfo, [month]);
       // The seed carries no revenue by customer; the revenue-mix widgets say so rather than fail.
       const failures = result.widgets.filter(
-        (w) => w.kind === 'error' && !/has not been loaded from QuickBooks/.test(w.message),
+        (w) => w.kind === 'error' && !/has not been loaded from QuickBooks|invoices have not been loaded yet/.test(w.message),
       );
       expect(failures.map((w) => `${template.id}/${w.id}: ${'message' in w ? w.message : ''}`)).toEqual([]);
     }

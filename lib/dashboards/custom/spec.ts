@@ -59,6 +59,15 @@ export const CHART_FORM_LABELS: Record<(typeof CHART_FORMS)[number], string> = {
   table: 'Table',
 };
 
+export const ACCOUNT_STAGES = ['all', 'won', 'open', 'lost', 'noDeal'] as const;
+export const ACCOUNT_STAGE_LABELS: Record<(typeof ACCOUNT_STAGES)[number], string> = {
+  all: 'Every account, any stage',
+  won: 'Accounts with a closed won deal',
+  open: 'Accounts with only open deals',
+  lost: 'Accounts with only lost deals',
+  noDeal: 'Accounts with no deal',
+};
+
 const id = z.string().min(1).max(40);
 const title = z.string().max(120).optional();
 const width = z.enum(WIDGET_WIDTHS).default('half');
@@ -144,6 +153,20 @@ const RevenueMixWidget = z
   })
   .strict();
 
+/** What QuickBooks billed each HubSpot account, whatever stage its deals are at. */
+const AccountBillingWidget = z
+  .object({
+    type: z.literal('accountBilling'),
+    id,
+    title,
+    width: z.enum(WIDGET_WIDTHS).default('full'),
+    display: z.enum(['accounts', 'byMonth', 'total']).default('accounts'),
+    /** Which accounts, by where their HubSpot deals stand. */
+    stage: z.enum(ACCOUNT_STAGES).default('all'),
+    limit: z.number().int().min(5).max(300).default(100),
+  })
+  .strict();
+
 /** A heading or a note, in plain words. */
 const TextWidget = z
   .object({
@@ -162,6 +185,7 @@ export const WidgetSchema = z.discriminatedUnion('type', [
   DealListWidget,
   PlWidget,
   RevenueMixWidget,
+  AccountBillingWidget,
   TextWidget,
 ]);
 export type Widget = z.infer<typeof WidgetSchema>;
@@ -170,9 +194,9 @@ export type WidgetType = Widget['type'];
 /**
  * The QuickBooks data a widget needs, which comes with the person's dashboards
  * (lib/auth/pages.ts): 'pl' with Executive, Finance or Forecast; 'revenueMix'
- * with Revenue mix. KPI widgets need 'pl' only for a QuickBooks or budget KPI.
+ * with Revenue mix; 'billing' with Account billing. KPI widgets need 'pl' only for a QuickBooks or budget KPI.
  */
-export type DataNeed = 'pl' | 'revenueMix';
+export type DataNeed = 'pl' | 'revenueMix' | 'billing';
 export type DataAccess = Record<DataNeed, boolean>;
 
 export const WIDGET_TYPE_LABELS: Record<WidgetType, { label: string; hint: string; needs: DataNeed | null }> = {
@@ -182,6 +206,7 @@ export const WIDGET_TYPE_LABELS: Record<WidgetType, { label: string; hint: strin
   dealList: { label: 'Deal list', hint: 'The deals themselves, sortable', needs: null },
   pl: { label: 'Profit & loss', hint: 'P&L for the period vs last year', needs: 'pl' },
   revenueMix: { label: 'Revenue mix', hint: 'Existing, growth and new logos', needs: 'revenueMix' },
+  accountBilling: { label: 'Billing by account', hint: 'What QuickBooks billed each HubSpot account, at any stage', needs: 'billing' },
   text: { label: 'Text', hint: 'A heading or a note', needs: null },
 };
 
@@ -333,7 +358,7 @@ export const DASHBOARD_TEMPLATES: DashboardTemplate[] = [
   {
     id: 'rep-scorecard',
     name: 'Salesperson scorecard',
-    description: 'One salesperson’s bookings, pipeline and deals — pick the person in the filters.',
+    description: 'One salesperson’s bookings, pipeline, deals and what their accounts were billed — pick the person in the filters.',
     needs: [],
     spec: {
       version: 1,
@@ -346,6 +371,7 @@ export const DASHBOARD_TEMPLATES: DashboardTemplate[] = [
         { type: 'deals', id: 'month', title: 'Booked by month', width: 'half', measure: 'amount', groupBy: 'month', status: 'won', dateField: 'closedate', form: 'bar' },
         { type: 'deals', id: 'stage', title: 'Open deals by stage', width: 'half', measure: 'count', groupBy: 'stage', status: 'open', dateField: 'closedate', form: 'horizontalBar' },
         { type: 'dealList', id: 'list', title: 'All their deals', width: 'full', status: 'all', dateField: 'createdate', sort: 'createdate', limit: 50 },
+        { type: 'accountBilling', id: 'billed', title: 'Billed on their accounts', width: 'full', display: 'accounts', stage: 'all', limit: 100 },
       ],
     },
   },
@@ -395,9 +421,9 @@ export function dashboardSpecJsonSchema(kpiIds: string[]): Record<string, unknow
           properties: {
             type: {
               type: 'string',
-              enum: ['kpi', 'trend', 'deals', 'dealList', 'pl', 'revenueMix', 'text'],
+              enum: ['kpi', 'trend', 'deals', 'dealList', 'pl', 'revenueMix', 'accountBilling', 'text'],
               description:
-                'kpi: one KPI registry number with comparison. trend: KPI registry metrics by month or division. deals: HubSpot deals measured (amount/count/average) and grouped. dealList: the deals themselves. pl: the P&L for the period vs last year (QuickBooks). revenueMix: existing revenue, growth and new logos (QuickBooks). text: a heading or note.',
+                'kpi: one KPI registry number with comparison. trend: KPI registry metrics by month or division. deals: HubSpot deals measured (amount/count/average) and grouped. dealList: the deals themselves. pl: the P&L for the period vs last year (QuickBooks). revenueMix: existing revenue, growth and new logos (QuickBooks). accountBilling: what QuickBooks billed each HubSpot account in the period, whatever its deal stage — follows the salesperson and Line of Business filters; use it for "what was billed on X\'s accounts". text: a heading or note.',
             },
             id: { type: 'string', description: 'Short unique id, e.g. "booked-by-month".' },
             title: { type: 'string', description: 'Shown on the widget. Optional for kpi (the KPI name is used).' },
@@ -411,9 +437,10 @@ export function dashboardSpecJsonSchema(kpiIds: string[]): Record<string, unknow
             groupBy: { type: 'string', enum: [...DEAL_GROUPS], description: 'deals: none = one headline number.' },
             status: { ...status, description: 'deals / dealList: which deals (overrides the dashboard filter).' },
             dateField: { type: 'string', enum: ['closedate', 'createdate'], description: 'deals / dealList: closedate for bookings and pipeline, createdate for new deals.' },
-            limit: { type: 'integer', description: 'deals: largest N groups; dealList: rows.' },
+            limit: { type: 'integer', description: 'deals: largest N groups; dealList and accountBilling: rows.' },
             sort: { type: 'string', enum: ['amount', 'closedate', 'createdate'], description: 'dealList: order.' },
-            display: { type: 'string', enum: ['byLine', 'byMonth', 'table'], description: 'revenueMix: view.' },
+            display: { type: 'string', enum: ['byLine', 'byMonth', 'table', 'accounts', 'total'], description: 'revenueMix: byLine, byMonth or table. accountBilling: accounts (table, default), byMonth (chart) or total (one number).' },
+            stage: { type: 'string', enum: [...ACCOUNT_STAGES], description: 'accountBilling: which accounts by deal stage; default all.' },
             body: { type: 'string', description: 'text: the words.' },
           },
         },

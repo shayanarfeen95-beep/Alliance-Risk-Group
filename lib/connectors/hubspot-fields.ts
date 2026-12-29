@@ -94,6 +94,8 @@ export const HUBSPOT_FIELDS_VERSION: Partial<Record<string, string>> = {
   deals: '2026-11-19.estimated-close',
   // Also every contact whose Lead Source is one of the SQL sources.
   mql_contacts: '2026-10-30.lead-source',
+  // Company owner, so an account is somebody's even with no deal on it.
+  companies: '2026-12-29.owner',
 };
 
 /**

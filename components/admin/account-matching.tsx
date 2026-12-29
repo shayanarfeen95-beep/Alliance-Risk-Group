@@ -13,9 +13,24 @@ import { useFormStatus } from 'react-dom';
 import { Card, CardHeader } from '@/components/ui/primitives';
 import { decideAccountMatchAction } from '@/app/(app)/admin/account-actions';
 import { formatNumber } from '@/lib/format';
-import type { AccountBillingRow, CustomerOption } from '@/lib/billing/accounts';
+import type { AccountMatch, CustomerOption } from '@/lib/billing/accounts';
 
-const METHOD: Record<AccountBillingRow['match']['method'], { label: string; tone: string }> = {
+/** One HubSpot account to match: won or not. */
+export interface MatchableAccount {
+  key: string;
+  companyId: string | null;
+  account: string;
+  owners: string[];
+  match: AccountMatch;
+  /** The day it was first won, or null when it has not been. */
+  wonOn: string | null;
+  /** Its won deals added up. */
+  booked: number;
+  /** Where its deals stand, in HubSpot's own stage names. */
+  stages: string[];
+}
+
+const METHOD: Record<AccountMatch['method'], { label: string; tone: string }> = {
   CONFIRMED: { label: 'Confirmed', tone: 'var(--status-good)' },
   DOMAIN: { label: 'Suggested — same domain', tone: 'var(--status-serious)' },
   NAME: { label: 'Suggested — same name', tone: 'var(--status-serious)' },
@@ -28,20 +43,26 @@ export function AccountMatching({
   customers,
   canEdit,
 }: {
-  rows: AccountBillingRow[];
+  rows: MatchableAccount[];
   customers: CustomerOption[];
   canEdit: boolean;
 }) {
   const [filter, setFilter] = useState<'open' | 'all'>('open');
+  const [query, setQuery] = useState('');
+  const [limit, setLimit] = useState(100);
   const accounts = rows.filter((row) => row.companyId);
   const open = accounts.filter((row) => row.match.method !== 'CONFIRMED' && row.match.method !== 'REJECTED');
-  const shown = filter === 'open' ? open : accounts;
+  const q = query.trim().toLowerCase();
+  const found = (filter === 'open' && !q ? open : accounts).filter(
+    (row) => !q || row.account.toLowerCase().includes(q) || row.owners.some((owner) => owner.toLowerCase().includes(q)),
+  );
+  const shown = found.slice(0, limit);
 
   return (
     <Card>
       <CardHeader
         title="Account matching"
-        subtitle="Which QuickBooks customer each account won in HubSpot is billed as"
+        subtitle="Which QuickBooks customer each HubSpot account is billed as, whatever stage its deals are at"
       />
       <div className="mb-3 flex flex-wrap items-center gap-2">
         {(
@@ -65,6 +86,15 @@ export function AccountMatching({
             {label}
           </button>
         ))}
+        <input
+          type="search"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="Find an account or salesperson"
+          aria-label="Find an account or salesperson"
+          className="ml-auto w-60 rounded-[5px] border px-2 py-1 text-[12px]"
+          style={{ borderColor: 'var(--border)', background: 'var(--surface-1)' }}
+        />
       </div>
 
       <datalist id="qbo-customers">
@@ -95,14 +125,19 @@ export function AccountMatching({
           </tbody>
         </table>
         {shown.length === 0 ? (
-          <p className="px-2.5 py-3 text-[12px] text-[var(--text-muted)]">Every account has a decision.</p>
+          <p className="px-2.5 py-3 text-[12px] text-[var(--text-muted)]">{q ? 'No account matches that search.' : 'Every account has a decision.'}</p>
+        ) : null}
+        {found.length > shown.length ? (
+          <button type="button" onClick={() => setLimit(limit + 200)} className="px-2.5 py-3 text-[12px] underline underline-offset-2">
+            Show more ({shown.length} of {found.length})
+          </button>
         ) : null}
       </div>
     </Card>
   );
 }
 
-function MatchRow({ row, customers, canEdit }: { row: AccountBillingRow; customers: CustomerOption[]; canEdit: boolean }) {
+function MatchRow({ row, customers, canEdit }: { row: MatchableAccount; customers: CustomerOption[]; canEdit: boolean }) {
   const [state, action] = useActionState(decideAccountMatchAction, null);
   const [typed, setTyped] = useState('');
   const byName = useMemo(() => new Map(customers.map((customer) => [customer.name.toLowerCase(), customer.id])), [customers]);
@@ -114,9 +149,9 @@ function MatchRow({ row, customers, canEdit }: { row: AccountBillingRow; custome
     <tr>
       <td className={td} style={{ borderColor: 'var(--border)' }}>
         <span className="font-medium">{row.account}</span>
-        <span className="block text-[10.5px] text-[var(--text-muted)]">won {row.wonOn}</span>
+        <span className="block text-[10.5px] text-[var(--text-muted)]">{row.stages.join(', ') || 'No deal'}{row.wonOn ? ` · won ${row.wonOn}` : ''}</span>
       </td>
-      <td className={`${td} tnum`} style={{ borderColor: 'var(--border)' }}>{formatNumber(row.booked, 'currency')}</td>
+      <td className={`${td} tnum`} style={{ borderColor: 'var(--border)' }}>{row.booked ? formatNumber(row.booked, 'currency') : '—'}</td>
       <td className={td} style={{ borderColor: 'var(--border)' }}>{row.owners.join(', ')}</td>
       <td className={td} style={{ borderColor: 'var(--border)' }}>
         <span className="text-[11px] font-medium" style={{ color: method.tone }}>{method.label}</span>

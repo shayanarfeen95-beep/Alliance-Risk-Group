@@ -178,6 +178,8 @@ export async function runAgentTurn(input: AgentTurnInput): Promise<AgentTurnResu
       .where(and(inArray(t.aiQueryLog.conversationId, ids), eq(t.aiQueryLog.role, 'tool')));
     for (const row of earlier) if (row.output) evidence.push(JSON.stringify(row.output));
   }
+  // The same list, by reference: `calculate` accepts only what is in it.
+  context.evidence = evidence;
   let checked = false;
 
   for (let iteration = 0; iteration < MAX_ITERATIONS; iteration++) {

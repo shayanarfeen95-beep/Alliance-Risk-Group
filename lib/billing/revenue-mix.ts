@@ -1,11 +1,14 @@
 import 'server-only';
 import Decimal from 'decimal.js';
-import { lte } from 'drizzle-orm';
 import type { Database } from '@/lib/db/client';
+import { cachedByVersion } from '@/lib/db/versioned-cache';
 import * as t from '@/lib/db/schema';
 import type { SemanticSession } from '@/lib/semantic/resolve';
 import type { MonthKey } from '@/lib/semantic/periods';
-import { accountNumberOf } from '@/lib/billing/accounts';
+import { accountNumberOf, normaliseName, withoutAccountNumber } from '@/lib/billing/accounts';
+import type { MixCustomer } from '@/lib/billing/mix-accounts';
+
+export type { MixCustomer } from '@/lib/billing/mix-accounts';
 
 /**
  * The revenue picture, by business line: existing customers' base, growth from
@@ -21,10 +24,20 @@ import { accountNumberOf } from '@/lib/billing/accounts';
  *   - A CUSTOMER is a QuickBooks account number: every QuickBooks record that
  *     starts with the same number (e.g. "9663 - Centrica Business Solutions…"
  *     and "9663 - SmartWatt Energy") is one customer, so a renamed or re-created
- *     record does not look like a new client. Records without a number stand
- *     alone; jobs (sub-customers) count as their parent.
- *   - NEW LOGO (true net new): the customer had no income in ANY business line
- *     in any loaded month before the period. All its period revenue is new logo.
+ *     record does not look like a new client. Records with the same name — case,
+ *     punctuation, "Inc"/"LLC", the number and "(deleted)" set aside — are also
+ *     one customer, whatever their numbers. Jobs (sub-customers) count as their
+ *     parent.
+ *   - NEW LOGO (true net new): "a new logo/account that is setup in QuickBooks
+ *     that was not there prior" (Westport, December 2026). The customer's first
+ *     QuickBooks record was created inside the period, and it had no income in
+ *     ANY business line before it. A customer set up earlier that bills for the
+ *     first time now is existing growth, and is labelled so. Until the customer
+ *     list has been pulled with its set-up dates, first-ever income decides
+ *     alone and every surface says so.
+ *   - A newer record that shares a website or email domain, or most of its name,
+ *     with an older one is flagged as a possible duplicate and still counted as
+ *     it stands: Westport decides whether it is the same client.
  *   - Every other customer is EXISTING. Per business line, against the same
  *     calendar months a year earlier (calendar-year comparisons, never a rolling
  *     12 months — Chris, 3 December 2026):
@@ -73,25 +86,6 @@ export interface MixLine {
   lostCustomers: number;
 }
 
-export interface MixCustomer {
-  customerId: string;
-  name: string;
-  /** Other QuickBooks records under the same account number. */
-  alsoIncludes: string[];
-  line: string;
-  /** The business line's key (division code, OTHER, NO_CLASS). */
-  lineKey: string;
-  revenue: number;
-  priorYear: number;
-  kind: 'existing' | 'new' | 'lost';
-  /** The first month the customer billed anything, in any business line. */
-  firstMonth: string;
-  /** The first month it billed in this business line. */
-  firstMonthInLine: string;
-  /** Revenue by month of the period, YYYY-MM → amount. */
-  byMonth: Record<string, number>;
-}
-
 export interface RevenueMix {
   months: MonthKey[];
   /** The first month any customer revenue is loaded for. */
@@ -107,6 +101,12 @@ export interface RevenueMix {
   topDecline: MixCustomer[];
   /** Every customer row (one per customer and business line). */
   customers: MixCustomer[];
+  /** Whether QuickBooks' set-up dates have been read; false = new logos rest on first-ever income alone. */
+  setUpDatesLoaded: boolean;
+  /** Customers set up before the period that billed for the first time in it: growth, not new logos. */
+  firstBilledSetUpEarlier: { customers: number; revenue: number };
+  /** New logos that may be an older client under another name. */
+  possibleDuplicates: { customers: number; revenue: number };
   unavailable: string | null;
 }
 
@@ -130,29 +130,41 @@ export async function loadRevenueMix(
     topGrowth: [],
     topDecline: [],
     customers: [],
+    setUpDatesLoaded: false,
+    firstBilledSetUpEarlier: { customers: 0, revenue: 0 },
+    possibleDuplicates: { customers: 0, revenue: 0 },
     unavailable: null,
   };
   if (!months.length) return { ...empty, unavailable: 'No months in the period.' };
   const last = months[months.length - 1]!;
   const first = months[0]!;
 
-  const [rows, customers] = await Promise.all([
-    db
-      .select({
-        month: t.factCustomerRevenue.periodMonth,
-        classKey: t.factCustomerRevenue.classKey,
-        className: t.factCustomerRevenue.className,
-        divisionCode: t.factCustomerRevenue.divisionCode,
-        customerId: t.factCustomerRevenue.customerId,
-        customerName: t.factCustomerRevenue.customerName,
-        income: t.factCustomerRevenue.income,
-      })
-      .from(t.factCustomerRevenue)
-      .where(lte(t.factCustomerRevenue.periodMonth, last)),
-    db
-      .select({ id: t.dimQboCustomer.customerId, name: t.dimQboCustomer.displayName, parentId: t.dimQboCustomer.parentId })
-      .from(t.dimQboCustomer),
-  ]);
+  const [allRows, customers] = await cachedByVersion(db, 'revenue-by-customer', async () =>
+    Promise.all([
+      db
+        .select({
+          month: t.factCustomerRevenue.periodMonth,
+          classKey: t.factCustomerRevenue.classKey,
+          className: t.factCustomerRevenue.className,
+          divisionCode: t.factCustomerRevenue.divisionCode,
+          customerId: t.factCustomerRevenue.customerId,
+          customerName: t.factCustomerRevenue.customerName,
+          income: t.factCustomerRevenue.income,
+        })
+        .from(t.factCustomerRevenue),
+      db
+        .select({
+          id: t.dimQboCustomer.customerId,
+          name: t.dimQboCustomer.displayName,
+          parentId: t.dimQboCustomer.parentId,
+          createdOn: t.dimQboCustomer.createdOn,
+          webDomain: t.dimQboCustomer.webDomain,
+          emailDomain: t.dimQboCustomer.emailDomain,
+        })
+        .from(t.dimQboCustomer),
+    ]),
+  );
+  const rows = allRows.filter((row) => String(row.month).slice(0, 10) <= last);
 
   if (rows.length === 0) {
     return {
@@ -162,24 +174,8 @@ export async function loadRevenueMix(
     };
   }
 
-  // Jobs count as their parent; records sharing an account number are one customer.
-  const byId = new Map(customers.map((customer) => [customer.id, customer]));
-  const topOf = (id: string): string => {
-    let current = id;
-    const seen = new Set<string>();
-    while (byId.get(current)?.parentId && !seen.has(current)) {
-      seen.add(current);
-      current = byId.get(current)!.parentId!;
-    }
-    return current;
-  };
-  const recordName = (id: string, fallback: string | null) => byId.get(id)?.name ?? fallback ?? id;
-  const customerOf = (customerId: string, customerName: string | null): { key: string; record: string } => {
-    const record = customerId.startsWith('name:') ? customerId : topOf(customerId);
-    const name = recordName(record, customerName);
-    const number = accountNumberOf(name);
-    return { key: number ? `acct:${number}` : record, record: name };
-  };
+  const identity = customerIdentity(customers, rows);
+  const { customerOf } = identity;
 
   const divisionName = new Map(session.bundle.divisions.map((d) => [d.divisionCode, d.divisionName]));
   const lineOf = (row: (typeof rows)[number]): string =>
@@ -253,8 +249,16 @@ export async function loadRevenueMix(
       customersOverall.set(customer, merged);
     }
   }
-  // New logo is decided once, across every business line.
-  const existingCustomer = new Set([...customersOverall].filter(([, series]) => earnedBefore(series)).map(([c]) => c));
+  // New logo is decided once, across every business line: set up in QuickBooks
+  // inside the period, and nothing billed before it.
+  const existingCustomer = new Set(
+    [...customersOverall]
+      .filter(([customer, series]) => {
+        const setUpOn = identity.setUpOn(customer);
+        return earnedBefore(series) || (setUpOn !== null && setUpOn < first);
+      })
+      .map(([customer]) => customer),
+  );
   const firstBilled = new Map(
     [...customersOverall].map(([customer, series]) => [
       customer,
@@ -317,6 +321,8 @@ export async function loadRevenueMix(
           revenue: has ? value : 0,
           priorYear,
           kind,
+          setUpOn: identity.setUpOn(customer),
+          possibleMatch: kind === 'new' ? identity.possibleMatch(customer) : null,
           firstMonth: (firstBilled.get(customer) ?? first).slice(0, 7),
           firstMonthInLine: inLine.slice(0, 7),
           byMonth: byMonthOf,
@@ -363,6 +369,15 @@ export async function loadRevenueMix(
     return { month, existing, netNew, base, growth: existing - base, total: existing + netNew };
   });
 
+  // Counted once per customer, over the lines shown.
+  const tally = (test: (row: MixCustomer) => boolean) => {
+    const matching = customerRows.filter(test);
+    return {
+      customers: new Set(matching.map((row) => row.customerId)).size,
+      revenue: matching.reduce((sum, row) => sum + row.revenue, 0),
+    };
+  };
+
   const monthsOfHistory = historyFrom
     ? Math.max(0, (Number(first.slice(0, 4)) - Number(historyFrom.slice(0, 4))) * 12 + Number(first.slice(5, 7)) - Number(historyFrom.slice(5, 7)))
     : 0;
@@ -384,7 +399,156 @@ export async function loadRevenueMix(
       .sort((a, b) => a.revenue - a.priorYear - (b.revenue - b.priorYear))
       .slice(0, 15),
     customers: customerRows,
+    setUpDatesLoaded: identity.datesLoaded,
+    firstBilledSetUpEarlier: tally((row) => row.kind === 'existing' && row.firstMonth >= first.slice(0, 7)),
+    possibleDuplicates: tally((row) => row.kind === 'new' && row.possibleMatch !== null),
     unavailable: null,
+  };
+}
+
+interface CustomerRecord {
+  id: string;
+  name: string;
+  parentId: string | null;
+  createdOn: string | null;
+  webDomain: string | null;
+  emailDomain: string | null;
+}
+
+/** The name a record is compared by: number, "(deleted)", brackets and legal form set aside. */
+function comparableName(name: string): string {
+  const plain = name.replace(/\((?:deleted|inactive)[^)]*\)/gi, ' ').trim();
+  return normaliseName(withoutAccountNumber(plain) ?? plain);
+}
+
+/**
+ * Which QuickBooks records are one customer, since when, and what else a new
+ * one might be.
+ *
+ * Built over the WHOLE customer list, not only the records that billed: an old
+ * record under the same number or name that never billed still means the account
+ * was there before.
+ */
+function customerIdentity(
+  customers: CustomerRecord[],
+  rows: Array<{ customerId: string; customerName: string | null }>,
+) {
+  const byId = new Map(customers.map((customer) => [customer.id, customer]));
+  const topOf = (id: string): string => {
+    let current = id;
+    const seen = new Set<string>();
+    while (byId.get(current)?.parentId && !seen.has(current)) {
+      seen.add(current);
+      current = byId.get(current)!.parentId!;
+    }
+    return current;
+  };
+
+  // Records that only a report names (no longer in the customer list) join too.
+  const names = new Map<string, string>();
+  for (const customer of customers) names.set(topOf(customer.id), byId.get(topOf(customer.id))?.name ?? customer.name);
+  const recordOf = (customerId: string) => (customerId.startsWith('name:') ? customerId : topOf(customerId));
+  for (const row of rows) {
+    const record = recordOf(row.customerId);
+    if (!names.has(record)) names.set(record, row.customerName ?? record.replace(/^name:/, ''));
+  }
+
+  // Union of the records sharing an account number or a name.
+  const parent = new Map<string, string>();
+  const find = (id: string): string => {
+    let root = id;
+    while (parent.has(root) && parent.get(root) !== root) root = parent.get(root)!;
+    parent.set(id, root);
+    return root;
+  };
+  const firstWith = new Map<string, string>();
+  for (const [record, name] of names) {
+    find(record);
+    const number = accountNumberOf(name);
+    const plain = comparableName(name);
+    for (const mark of [number ? `#${number}` : null, plain.length >= 4 ? `=${plain}` : null]) {
+      if (!mark) continue;
+      const other = firstWith.get(mark);
+      if (other) parent.set(find(record), find(other));
+      else firstWith.set(mark, record);
+    }
+  }
+
+  const members = new Map<string, string[]>();
+  for (const record of names.keys()) {
+    const root = find(record);
+    members.set(root, [...(members.get(root) ?? []), record]);
+  }
+  const keyOfRoot = new Map<string, string>();
+  const rootOfKey = new Map<string, string>();
+  for (const [root, list] of members) {
+    const number = list.map((record) => accountNumberOf(names.get(record)!)).filter(Boolean).sort()[0];
+    const key = number ? `acct:${number}` : root;
+    keyOfRoot.set(root, key);
+    rootOfKey.set(key, root);
+  }
+
+  // The earliest day any record of the customer — jobs included — was created.
+  const setUp = new Map<string, string>();
+  let datesLoaded = false;
+  for (const customer of customers) {
+    if (!customer.createdOn) continue;
+    datesLoaded = true;
+    const root = find(topOf(customer.id));
+    const day = String(customer.createdOn).slice(0, 10);
+    if (!setUp.has(root) || day < setUp.get(root)!) setUp.set(root, day);
+  }
+
+  const domains = new Map<string, Set<string>>();
+  for (const customer of customers) {
+    for (const domain of [customer.webDomain, customer.emailDomain]) {
+      if (!domain) continue;
+      const root = find(topOf(customer.id));
+      domains.set(domain, (domains.get(domain) ?? new Set<string>()).add(root));
+    }
+  }
+  const wordsOf = new Map<string, string[][]>();
+  for (const [root, list] of members) {
+    wordsOf.set(root, list.map((record) => comparableName(names.get(record)!).split(' ').filter((word) => word.length > 1)));
+  }
+  const nameOfRoot = (root: string) => names.get(members.get(root)![0]!)!;
+  const olderThan = (other: string, root: string) => {
+    const [a, b] = [setUp.get(other), setUp.get(root)];
+    return a === undefined || b === undefined || a < b;
+  };
+
+  return {
+    datesLoaded,
+    customerOf(customerId: string, customerName: string | null): { key: string; record: string } {
+      const record = recordOf(customerId);
+      return { key: keyOfRoot.get(find(record)) ?? record, record: names.get(record) ?? customerName ?? record };
+    },
+    setUpOn: (key: string): string | null => setUp.get(rootOfKey.get(key) ?? '') ?? null,
+    /** An older customer sharing a domain, or whose name starts with (or is the start of) this one's. */
+    possibleMatch(key: string): string | null {
+      const root = rootOfKey.get(key);
+      if (!root) return null;
+      for (const customer of customers) {
+        if (find(topOf(customer.id)) !== root) continue;
+        for (const domain of [customer.webDomain, customer.emailDomain]) {
+          const sharing = domain ? [...(domains.get(domain) ?? [])] : [];
+          // A domain many customers share is a broker's or a parent's, not an identity.
+          const other = sharing.length <= 3 ? sharing.find((id) => id !== root && olderThan(id, root)) : undefined;
+          if (other) return `${nameOfRoot(other)} (same domain, ${domain})`;
+        }
+      }
+      for (const mine of wordsOf.get(root) ?? []) {
+        for (const [other, lists] of wordsOf) {
+          if (other === root || !olderThan(other, root)) continue;
+          for (const theirs of lists) {
+            const [short, long] = mine.length <= theirs.length ? [mine, theirs] : [theirs, mine];
+            if (short.length < 2 && (short[0]?.length ?? 0) < 7) continue;
+            if (short.length && short.every((word, index) => word === long[index])) return `${nameOfRoot(other)} (similar name)`;
+          }
+        }
+      }
+      return null;
+    },
   };
 }
 

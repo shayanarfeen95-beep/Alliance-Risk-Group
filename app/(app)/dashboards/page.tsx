@@ -1,12 +1,12 @@
 import { requirePage } from '@/lib/auth/access';
 import type { Metadata } from 'next';
-import Link from 'next/link';
 import { LayoutTemplate, Plus, Sparkles } from 'lucide-react';
 import { getDb } from '@/lib/db/client';
-import { seesFinancials, seesRevenueMix } from '@/lib/auth/pages';
-import { listDashboards } from '@/lib/dashboards/custom/store';
+import { dataFromPages, userPages } from '@/lib/auth/pages';
+import { canEditDashboard, listDashboards } from '@/lib/dashboards/custom/store';
 import { DASHBOARD_TEMPLATES, WIDGET_TYPE_LABELS, dashboardHref } from '@/lib/dashboards/custom/spec';
 import { Card, CardHeader } from '@/components/ui/primitives';
+import { DashboardGallery } from '@/components/dashboards/gallery';
 import { createDashboardAction } from './actions';
 
 export const metadata: Metadata = { title: 'Dashboards' };
@@ -21,7 +21,7 @@ export const dynamic = 'force-dynamic';
 export default async function DashboardsPage() {
   const user = await requirePage('dashboards');
   const dashboards = await listDashboards(await getDb(), user);
-  const access = { pl: seesFinancials(user), revenueMix: seesRevenueMix(user) };
+  const access = dataFromPages(userPages(user));
   const templates = DASHBOARD_TEMPLATES.filter((template) => template.needs.every((need) => access[need]));
 
   return (
@@ -29,7 +29,7 @@ export default async function DashboardsPage() {
       <header className="max-w-3xl">
         <h1 className="text-[19px] font-semibold tracking-tight">Dashboards</h1>
         <p className="mt-1 text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
-          Build your own dashboard: headline numbers, charts, deal lists, the P&amp;L and the revenue mix, side by side, with
+          Build your own dashboard: headline numbers, charts, deal lists, the P&amp;L, the revenue mix and billing by account, side by side, with
           filters across the whole page. Start from a template, from scratch, or ask the assistant —{' '}
           <em>“build me a dashboard of bookings by salesperson, open pipeline by stage and the largest open deals”</em>. Every
           widget reads the same figures as the main pages, fresh each time it opens.
@@ -85,40 +85,23 @@ export default async function DashboardsPage() {
       </div>
 
       <section>
-        <h2 className="mb-2 text-[13px] font-semibold">Saved dashboards</h2>
-        {dashboards.length === 0 ? (
-          <p className="text-[12px] text-[var(--text-muted)]">None yet — create one above or ask the assistant.</p>
-        ) : (
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-            {dashboards.map((dashboard) => {
-              const kinds = [...new Set(dashboard.spec.widgets.map((widget) => WIDGET_TYPE_LABELS[widget.type].label))];
-              return (
-                <Link
-                  key={dashboard.id}
-                  href={dashboardHref(dashboard)}
-                  className="flex flex-col gap-1 rounded-[var(--radius-lg)] border p-4 transition-shadow hover:shadow-[var(--shadow-raised)]"
-                  style={{ background: 'var(--surface-1)', borderColor: 'var(--border)' }}
-                >
-                  <span className="flex items-center gap-1.5 text-[13.5px] font-semibold">
-                    {dashboard.name}
-                    {dashboard.createdByAgent ? <Sparkles size={12} aria-label="Built by the assistant" /> : null}
-                  </span>
-                  {dashboard.description ? (
-                    <span className="line-clamp-2 text-[12px] text-[var(--text-secondary)]">{dashboard.description}</span>
-                  ) : null}
-                  <span className="mt-1 text-[11px] text-[var(--text-muted)]">
-                    {dashboard.spec.widgets.length} widgets · {kinds.slice(0, 4).join(', ')}
-                  </span>
-                  <span className="text-[10.5px] text-[var(--text-muted)]">
-                    {dashboard.createdByAgent ? 'Built by the assistant for ' : 'By '}
-                    {dashboard.createdByName ?? 'someone'} · updated {dashboard.updatedAt.toLocaleDateString('en-US')}
-                    {dashboard.isShared ? '' : ' · private'}
-                  </span>
-                </Link>
-              );
-            })}
-          </div>
-        )}
+        <DashboardGallery
+          dashboards={dashboards.map((dashboard) => ({
+            id: dashboard.id,
+            name: dashboard.name,
+            description: dashboard.description,
+            href: dashboardHref(dashboard),
+            widgets: dashboard.spec.widgets.length,
+            kinds: [...new Set(dashboard.spec.widgets.map((widget) => WIDGET_TYPE_LABELS[widget.type].label))].slice(0, 4),
+            byAssistant: dashboard.createdByAgent,
+            mine: dashboard.createdByUserId === user.id,
+            author: dashboard.createdByName ?? 'someone no longer here',
+            created: dashboard.createdAt.toLocaleDateString('en-US'),
+            updated: dashboard.updatedAt.toLocaleDateString('en-US'),
+            shared: dashboard.isShared,
+            canDelete: canEditDashboard(user, dashboard),
+          }))}
+        />
       </section>
     </div>
   );

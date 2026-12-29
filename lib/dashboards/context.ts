@@ -14,6 +14,7 @@ import 'server-only';
 import { redirect } from 'next/navigation';
 import { desc, eq, sql } from 'drizzle-orm';
 import { getDb } from '@/lib/db/client';
+import { cachedByVersion } from '@/lib/db/versioned-cache';
 import * as t from '@/lib/db/schema';
 import { getSessionUser, type SessionUser } from '@/lib/auth/session';
 import { openSemanticSession, CONSOLIDATED_CODE, type SemanticSession } from '@/lib/semantic/resolve';
@@ -77,6 +78,10 @@ function normaliseMonth(value: string | undefined): MonthKey | null {
  * was already right — but it now lands somewhere the data actually is.
  */
 async function monthsWithData(db: Awaited<ReturnType<typeof getDb>>): Promise<MonthKey[]> {
+  return cachedByVersion(db, 'months-with-data', () => readMonthsWithData(db));
+}
+
+async function readMonthsWithData(db: Awaited<ReturnType<typeof getDb>>): Promise<MonthKey[]> {
   const rows = await db.execute(sql`
     select period_month from (
       select period_month from ${t.factPlActual}

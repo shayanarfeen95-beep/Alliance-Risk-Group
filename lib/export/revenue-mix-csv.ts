@@ -1,4 +1,5 @@
 import type { MixLine, RevenueMix } from '@/lib/billing/revenue-mix';
+import { classificationOf } from '@/lib/billing/mix-accounts';
 
 /**
  * The revenue mix, customer by customer, for reconciling to QuickBooks.
@@ -34,8 +35,12 @@ export function revenueMixCsv(
     row([`Customer history from ${mix.historyFrom?.slice(0, 7) ?? '—'}.`]),
     '',
     row(['HOW EACH CUSTOMER IS CLASSIFIED']),
-    row(['1. A customer is a QuickBooks account number: every QuickBooks record starting with the same number (e.g. "9663 - Centrica…" and "9663 - SmartWatt…") is one customer. Records without a number stand alone. Jobs (sub-customers) count as their parent.']),
-    row([`2. NEW LOGO: the customer had no income in ANY business line in any month before ${options.periodLabel}. All of its revenue in the period is new-logo revenue.`]),
+    row(['1. A customer is a QuickBooks account number: every QuickBooks record starting with the same number (e.g. "9663 - Centrica…" and "9663 - SmartWatt…") is one customer. Records with the same name (ignoring case, punctuation and Inc/LLC) are also one customer. Jobs (sub-customers) count as their parent.']),
+    row([
+      mix.setUpDatesLoaded
+        ? `2. NEW LOGO: the customer was first set up in QuickBooks during ${options.periodLabel} and had no income in ANY business line before it. All of its revenue in the period is new-logo revenue. A customer set up earlier that bills for the first time now is existing growth.`
+        : `2. NEW LOGO (PROVISIONAL): the customer had no income in ANY business line in any month before ${options.periodLabel}. QuickBooks set-up dates have not been read yet; once they are, a customer set up before the period is existing.`,
+    ]),
     row(['3. EXISTING: every other customer. Per business line:']),
     row([`   Existing revenue (base) = what it billed in the same months last year (${options.priorLabel}).`]),
     row(['   Existing growth = what it billed this period minus the base. Net: positive when billing more, negative when billing less, minus the whole base when it billed nothing (lost).']),
@@ -92,7 +97,7 @@ export function revenueMixCsv(
     row([
       'Business line',
       'Customer',
-      'Also counted (same QuickBooks account number)',
+      'Also counted (same account number or name)',
       'Classification',
       'First ever billed',
       'First billed in this line',
@@ -101,6 +106,9 @@ export function revenueMixCsv(
       'Existing revenue (base)',
       'Existing growth',
       'New logo',
+      'Set up in QuickBooks',
+      'Why',
+      'Possible duplicate of',
       ...months,
     ]),
   );
@@ -116,6 +124,8 @@ export function revenueMixCsv(
           ? 'New logo'
           : customer.kind === 'lost'
             ? 'Existing — no revenue this period (lost)'
+            : customer.firstMonth >= (mix.months[0] ?? '').slice(0, 7)
+              ? 'Existing — set up earlier, first billed this period'
             : customer.firstMonthInLine >= (mix.months[0] ?? '').slice(0, 7)
               ? 'Existing — new to this line (cross-sell)'
               : 'Existing',
@@ -126,6 +136,9 @@ export function revenueMixCsv(
         isNew ? 0 : customer.priorYear,
         isNew ? 0 : customer.revenue - customer.priorYear,
         isNew ? customer.revenue : 0,
+        customer.setUpOn,
+        classificationOf(customer, (mix.months[0] ?? '').slice(0, 7)),
+        customer.possibleMatch,
         ...months.map((month) => customer.byMonth[month] ?? null),
       ]),
     );

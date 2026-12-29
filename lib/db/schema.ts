@@ -1102,6 +1102,12 @@ export const dimQboCustomer = pgTable('dim_qbo_customer', {
   emailDomain: text('email_domain'),
   webDomain: text('web_domain'),
   active: boolean('active').notNull().default(true),
+  /**
+   * The day this record was set up in QuickBooks (MetaData.CreateTime). What
+   * makes a customer a new logo: "a new logo/account that is setup in
+   * QuickBooks that was not there prior" — Westport, December 2026.
+   */
+  createdOn: date('created_on'),
   loadRunId: uuid('load_run_id').references(() => loadRun.id),
 });
 
@@ -1202,6 +1208,9 @@ export const factCompany = pgTable('fact_company', {
   /** HubSpot's Ideal Customer Profile Tier — Tier 1 / 2 / 3. */
   icpTier: text('icp_tier'),
   domain: text('domain'),
+  /** The company's owner in HubSpot — an account can be somebody's with no deal on it. */
+  ownerId: text('owner_id'),
+  ownerName: text('owner_name'),
   divisionCode: text('division_code').references(() => dimDivision.divisionCode),
   loadRunId: uuid('load_run_id').references(() => loadRun.id),
 });

@@ -1,12 +1,13 @@
 'use server';
 
+import { isDeepStrictEqual } from 'node:util';
 import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import { getDb } from '@/lib/db/client';
 import { getSessionUser } from '@/lib/auth/session';
-import { userPages } from '@/lib/auth/pages';
-import { DASHBOARD_TEMPLATES, dashboardHref } from '@/lib/dashboards/custom/spec';
-import { createDashboard, deleteDashboard, getDashboard, updateDashboard } from '@/lib/dashboards/custom/store';
+import { dataFromPages, userPages } from '@/lib/auth/pages';
+import { DASHBOARD_TEMPLATES, dashboardHref, parseDashboardSpec, widgetAllowed } from '@/lib/dashboards/custom/spec';
+import { createDashboard, deleteDashboard, getDashboard, listDashboards, updateDashboard } from '@/lib/dashboards/custom/store';
 
 export interface DashboardActionState {
   error?: string;
@@ -25,11 +26,28 @@ export async function createDashboardAction(formData: FormData): Promise<void> {
   const current = await user();
   const templateId = String(formData.get('template') ?? '');
   const template = DASHBOARD_TEMPLATES.find((entry) => entry.id === templateId);
+  // A widget whose data this person's dashboards do not bring is left out, not
+  // shown to them as a refusal.
+  const access = dataFromPages(userPages(current));
+  const spec = template
+    ? parseDashboardSpec({ ...template.spec, widgets: template.spec.widgets.filter((widget) => widgetAllowed(widget.type, access)) })
+    : null;
+  // Opening a template twice is one dashboard, not two: an untouched copy the
+  // person already has is opened again.
+  if (template) {
+    const untouched = (await listDashboards(await getDb(), current)).find(
+      (entry) =>
+        entry.createdByUserId === current.id &&
+        entry.name === template.name &&
+        isDeepStrictEqual(entry.spec, spec),
+    );
+    if (untouched) redirect(dashboardHref(untouched));
+  }
   const name = String(formData.get('name') ?? '').trim() || template?.name || 'New dashboard';
   const created = await createDashboard(await getDb(), current, {
     name,
     description: template?.description ?? null,
-    spec: template?.spec ?? { version: 1, filters: { period: { preset: 'ytd' } }, widgets: [] },
+    spec: spec ?? { version: 1, filters: { period: { preset: 'ytd' } }, widgets: [] },
   });
   revalidatePath('/dashboards');
   redirect(dashboardHref(created, template ? {} : { edit: '1' }));
@@ -82,4 +100,23 @@ export async function deleteDashboardAction(formData: FormData): Promise<void> {
   await deleteDashboard(await getDb(), current, String(formData.get('id') ?? ''));
   revalidatePath('/dashboards');
   redirect('/dashboards');
+}
+
+/** Deletes the dashboards ticked in the list, and says which could not be. */
+export async function deleteDashboardsAction(ids: string[]): Promise<DashboardActionState> {
+  const current = await user();
+  const db = await getDb();
+  let deleted = 0;
+  const failed: string[] = [];
+  for (const id of [...new Set(ids)].slice(0, 100)) {
+    try {
+      await deleteDashboard(db, current, String(id));
+      deleted += 1;
+    } catch (error) {
+      failed.push(error instanceof Error ? error.message : 'One dashboard could not be deleted.');
+    }
+  }
+  revalidatePath('/dashboards');
+  if (failed.length) return { error: `${deleted} deleted, ${failed.length} not. ${failed[0]}` };
+  return { ok: `${deleted} dashboard${deleted === 1 ? '' : 's'} deleted.` };
 }

@@ -167,6 +167,85 @@ async function billing() {
 
 const row = (rows: AccountBillingRow[], account: string) => rows.find((r) => r.account.startsWith(account))!;
 
+describe('billing on a salesperson’s accounts, at any deal stage', () => {
+  const load = async (owners: string[] | null) => {
+    const { loadOwnerAccounts } = await import('@/lib/billing/by-owner');
+    const session = await openSemanticSession(harness.db, user, '2026-10-01');
+    return loadOwnerAccounts(harness.db, session, {
+      owners,
+      start: new Date('2026-01-01T00:00:00Z'),
+      endExclusive: new Date('2026-11-01T00:00:00Z'),
+    });
+  };
+
+  beforeAll(async () => {
+    await harness.db.insert(t.rawPayload).values({
+      loadRunId: runId, sourceSystem: 'HUBSPOT', entity: '/crm/v3/owners',
+      payload: { id: '777', firstName: 'Petra', lastName: 'Rey' },
+    });
+    await conformBatch(harness.db, runId, hubspot('companies', [
+      { id: 'px1', properties: { name: 'Zeta Ltd' } },
+      { id: 'px2', properties: { name: 'Lost Cause' } },
+      // Owned by Petra with no deal on it, and the same QuickBooks customer as Zeta.
+      { id: 'px3', properties: { name: 'Zeta', hubspot_owner_id: '777' } },
+    ]));
+    const open = deal('Zeta', 'px1', '1000', '2026-12-01');
+    const lost = deal('Lost', 'px2', '1000', '2026-02-01');
+    Object.assign(open.properties, { dealstage: 'qualifiedtobuy', hs_is_closed_won: 'false', hs_is_closed: 'false', hubspot_owner_id: '777' });
+    Object.assign(lost.properties, { dealstage: 'closedlost', hs_is_closed_won: 'false', hubspot_owner_id: '777' });
+    await conformBatch(harness.db, runId, hubspot('deals', [open, lost]));
+  }, 60_000);
+
+  it('shows billing on an open deal’s account, and on a company with no deal', async () => {
+    const model = await load(['Petra Rey']);
+    const by = (name: string) => model.rows.find((r) => r.account === name)!;
+    expect(by('Zeta Ltd')).toMatchObject({ standing: 'OPEN', billed: 99999 });
+    expect(by('Zeta')).toMatchObject({ standing: 'NO_DEAL', billed: 99999 });
+    expect(by('Lost Cause')).toMatchObject({ standing: 'LOST', billed: 0 });
+    expect(by('Lost Cause').match.customerId).toBeNull();
+    // Two HubSpot accounts on one QuickBooks customer are added up once.
+    expect(model.totals).toMatchObject({ accounts: 3, matched: 2, billing: 1, billed: 99999 });
+    expect(model.rows.filter((r) => r.countedWith)).toHaveLength(1);
+  });
+
+  it('gives the dashboard widget and the assistant the same figure', async () => {
+    const { runDashboard } = await import('@/lib/dashboards/custom/engine');
+    const { parseDashboardSpec } = await import('@/lib/dashboards/custom/spec');
+    const { toolByName } = await import('@/lib/ai/tools');
+    const session = await openSemanticSession(harness.db, user, '2026-10-01');
+    const spec = parseDashboardSpec({
+      filters: { owners: ['Petra Rey'] },
+      widgets: [{ type: 'accountBilling', id: 'list' }, { type: 'accountBilling', id: 'sum', display: 'total' }],
+    });
+    const input = {
+      db: harness.db, session, divisionCode: 'ARG_TOTAL', filters: spec.filters,
+      period: { months: ['2026-10-01'] as never[], start: new Date('2026-01-01T00:00:00Z'), endExclusive: new Date('2026-11-01T00:00:00Z'), label: 'YTD' },
+    };
+    const run = await runDashboard(spec, { ...input, user });
+    expect(run.widgets[0]).toMatchObject({ kind: 'table' });
+    expect(run.widgets[1]).toMatchObject({ kind: 'tile', value: '$99,999' });
+    // Without the Account billing dashboard the widget holds no figure.
+    const denied = await runDashboard(spec, { ...input, user: { ...user, pages: ['dashboards'] } });
+    expect(denied.widgets.every((w) => w.kind === 'error')).toBe(true);
+    expect(toolByName('get_billing_by_account', { pages: ['dashboards'] })).toBeUndefined();
+
+    const tool = toolByName('get_billing_by_account', user)!;
+    const outcome = await tool.run({ salesperson: 'petra', from: '2026-01', to: '2026-10' }, { db: harness.db, user, session, conversationId: null });
+    expect(outcome.result).toMatchObject({ available: true, salesperson: 'Petra Rey', billed: '$99,999', notMatched: 1 });
+  });
+
+  it('calculates only from figures a tool returned', async () => {
+    const { toolByName } = await import('@/lib/ai/tools');
+    const session = await openSemanticSession(harness.db, user, '2026-10-01');
+    const context = { db: harness.db, user, session, conversationId: null, evidence: ['{"a":"$1,200","b":"$800"}'] };
+    const tool = toolByName('calculate', user)!;
+    const ok = await tool.run({ operation: 'percent_change', values: [{ label: 'a', value: 1200 }, { label: 'b', value: 800 }] }, context);
+    expect(ok.result).toMatchObject({ ok: true, answer: '50.0%' });
+    const invented = await tool.run({ operation: 'sum', values: [{ label: 'a', value: 1200 }, { label: 'made up', value: 777 }] }, context);
+    expect(invented.result).toMatchObject({ ok: false });
+  });
+});
+
 describe('QuickBooks billing by customer', () => {
   it('reads domains from websites and email, ignoring mailbox providers', async () => {
     expect(domainOf('https://www.Acme.com/about')).toBe('acme.com');
@@ -221,6 +300,35 @@ describe('QuickBooks customer names with an account number in front', () => {
     const result = match('The Medical Center of Southeast Texas');
     expect(result.customerId).toBeNull();
     expect(result.suggestions).toEqual([]);
+  });
+});
+
+describe('names that differ only in how they are written', () => {
+  const customer = (customerId: string, displayName: string, active = true) => ({
+    customerId, displayName, companyName: null, fullyQualifiedName: displayName,
+    parentId: null, emailDomain: null, webDomain: null, active,
+  });
+  const customers = [
+    customer('1', '10500 - Morgan & Morgan, P.A.'),
+    customer('2', '10501 - DecisionHR'),
+    customer('3', '10502 - Pipas Law Group, P.L.L.C.'),
+    customer('4', '10503 - Twin Co', false),
+    customer('5', '10504 - Twin Co'),
+  ];
+  const byId = new Map(customers.map((c) => [c.customerId, c]));
+  const match = (name: string) => suggestMatch({ name, domain: null, dealNames: [] }, customers, byId);
+
+  it('matches Morgan & Morgan, Decision HR and Pipas Law Group', () => {
+    expect(match('Morgan and Morgan')).toMatchObject({ method: 'NAME', customerId: '1' });
+    expect(match('Decision HR')).toMatchObject({ method: 'NAME', customerId: '2' });
+    expect(match('Pipas Law Group')).toMatchObject({ method: 'NAME', customerId: '3' });
+  });
+
+  it('prefers the active record of two with one name, and only suggests a longer name', () => {
+    expect(match('Twin Co')).toMatchObject({ method: 'NAME', customerId: '5' });
+    const loose = match('Pipas Law Group Tampa Office');
+    expect(loose.customerId).toBeNull();
+    expect(loose.suggestions.map((s) => s.id)).toEqual(['3']);
   });
 });
 

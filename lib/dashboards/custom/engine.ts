@@ -2,7 +2,7 @@ import 'server-only';
 import Decimal from 'decimal.js';
 import type { Database } from '@/lib/db/client';
 import type { SessionUser } from '@/lib/auth/session';
-import { seesFinancials, seesRevenueMix } from '@/lib/auth/pages';
+import { seesBilling, seesFinancials, seesRevenueMix } from '@/lib/auth/pages';
 import { getKpiDefinition } from '@/lib/semantic/registry';
 import {
   CONSOLIDATED_CODE,
@@ -27,9 +27,11 @@ import { formatNumber, type ValueFormat } from '@/lib/format';
 import { SERIES_SLOTS } from '@/lib/charts/colors';
 import { hasOption } from '@/lib/connectors/hubspot-fields';
 import { loadRevenueMix, sumLines } from '@/lib/billing/revenue-mix';
+import { loadOwnerAccounts, STANDING_LABEL, type OwnerAccounts } from '@/lib/billing/by-owner';
 import { divisionGroups, groupLabel } from '@/lib/division-groups';
 import type { ChartCardProps } from '@/components/charts/chart-card';
 import {
+  ACCOUNT_STAGE_LABELS,
   DEAL_GROUP_LABELS,
   DEAL_MEASURE_LABELS,
   DEAL_STATUS_LABELS,
@@ -177,6 +179,8 @@ class Engine {
         return this.pl(widget);
       case 'revenueMix':
         return this.revenueMix(widget);
+      case 'accountBilling':
+        return this.accountBilling(widget);
       case 'text':
         return { id: widget.id, width: widget.width, type: 'text', kind: 'text', title: widget.title ?? null, body: widget.body };
     }
@@ -614,7 +618,9 @@ class Engine {
           )
         : [];
     const definition =
-      'Existing revenue: what customers who had billed ARG before the period billed in the same months last year. Existing growth: what they bill now less that (net). New logos: customers who had never billed ARG. They add up to revenue.';
+      mix.setUpDatesLoaded
+        ? 'Existing revenue: what customers already in QuickBooks before the period billed in the same months last year. Existing growth: what they bill now less that (net). New logos: accounts set up in QuickBooks inside the period. They add up to revenue.'
+        : 'Existing revenue: what existing customers billed in the same months last year. Existing growth: what they bill now less that (net). New logos (provisional): customers billing for the first time; the day each was set up in QuickBooks has not been read yet. They add up to revenue.';
     if (widget.display === 'table') {
       const money = (n: number) => formatNumber(n, 'currency');
       return {
@@ -657,5 +663,120 @@ class Engine {
             definition,
           };
     return { id: widget.id, width: widget.width, type: widget.type, kind: 'chart', chart };
+  }
+
+  /** One read per dashboard, however many billing widgets it holds. */
+  private ownerAccounts: Promise<OwnerAccounts> | null = null;
+
+  private async accountBilling(widget: Extract<Widget, { type: 'accountBilling' }>): Promise<RenderedWidget> {
+    const { db, session, user, filters, period } = this.input;
+    if (!seesBilling(user)) {
+      throw new Error('Billing by account comes with the Account billing dashboard, which your access does not include.');
+    }
+    if (!session.consolidatedAvailable) throw new Error('Billing by customer covers the whole company; it is shown to people who can see ARG Total.');
+    this.ownerAccounts ??= loadOwnerAccounts(db, session, {
+      owners: filters.owners ?? null,
+      start: period.start,
+      endExclusive: period.endExclusive,
+      linesOfBusiness: filters.linesOfBusiness ?? null,
+    });
+    const model = await this.ownerAccounts;
+    if (model.unavailable) throw new Error(model.unavailable);
+
+    const standing = { won: 'WON', open: 'OPEN', lost: 'LOST', noDeal: 'NO_DEAL' } as const;
+    const rows = widget.stage === 'all' ? model.rows : model.rows.filter((row) => row.standing === standing[widget.stage as keyof typeof standing]);
+    const whose = filters.owners?.length ? filters.owners.join(', ') : 'every salesperson';
+    const scope = `${whose} · ${ACCOUNT_STAGE_LABELS[widget.stage].toLowerCase()}${filters.linesOfBusiness?.length ? ` · Line of Business ${filters.linesOfBusiness.join(', ')}` : ''}`;
+    if (!rows.length) {
+      throw new Error(
+        `No HubSpot account fits: ${scope}. An account is a salesperson's when they own a deal on it, at any stage, or own the company in HubSpot.`,
+      );
+    }
+
+    // Two HubSpot accounts on one QuickBooks customer are added up once.
+    const seen = new Set<string>();
+    const counted = rows.filter((row) => {
+      if (!row.billingKey) return true;
+      if (seen.has(row.billingKey)) return false;
+      seen.add(row.billingKey);
+      return true;
+    });
+    const money = (n: number) => formatNumber(n, 'currency');
+    const billed = counted.reduce((sum, row) => sum + row.billed, 0);
+    const prior = counted.reduce((sum, row) => sum + row.billedPriorYear, 0);
+    const matched = rows.filter((row) => row.match.customerId).length;
+    const unmatched = rows.length - matched;
+    const priorNote = model.priorYearPartial ? ` QuickBooks invoices are held from ${model.invoicesFrom}, so last year is partial.` : '';
+    const base = { id: widget.id, width: widget.width, type: widget.type };
+
+    if (widget.display === 'total') {
+      const change = billed - prior;
+      return {
+        ...base,
+        kind: 'tile',
+        title: widget.title ?? 'Billed on their accounts',
+        value: money(billed),
+        detail: `${counted.filter((row) => row.billed > 0).length} of ${rows.length} accounts billed${model.priorYearPartial ? '' : ` · ${change >= 0 ? '+' : ''}${money(change)} vs the same period last year`}`,
+        tone: model.priorYearPartial || change === 0 ? 'neutral' : change > 0 ? 'good' : 'bad',
+        note: `${scope} · ${period.label}`,
+      };
+    }
+    if (widget.display === 'byMonth') {
+      const months = rows[0]!.monthly.map((point) => point.month);
+      return {
+        ...base,
+        kind: 'chart',
+        chart: {
+          title: widget.title ?? 'Billed by month',
+          subtitle: `${scope} · ${period.label}`,
+          series: [{ id: 'billed', label: 'Billed', color: SERIES_SLOTS[0]! }],
+          data: months.map((month, index) => ({
+            x: month,
+            xLabel: formatMonthShort(`${month}-01` as MonthKey),
+            billed: counted.reduce((sum, row) => sum + row.monthly[index]!.billed, 0),
+          })),
+          form: 'bar',
+          valueFormat: 'currency',
+          height: 280,
+          definition: 'QuickBooks invoices less credit memos, excluding sales tax, for the customers matched to these HubSpot accounts.',
+        },
+      };
+    }
+
+    const shown = rows.slice(0, widget.limit);
+    return {
+      ...base,
+      kind: 'table',
+      title: widget.title ?? 'Billing by account',
+      subtitle: `${scope} · ${period.label} · ${shown.length < rows.length ? `top ${shown.length} of ${rows.length}` : `${rows.length} account${rows.length === 1 ? '' : 's'}`}`,
+      columns: [
+        { label: 'Account', align: 'left' },
+        { label: 'HubSpot stage', align: 'left' },
+        { label: 'QuickBooks customer', align: 'left' },
+        { label: 'Billed', align: 'right' },
+        { label: 'Same period last year', align: 'right' },
+        { label: 'Last invoice', align: 'right' },
+      ],
+      rows: [
+        ...shown.map((row) => ({
+          cells: [
+            row.account,
+            row.stages.join(', ') || STANDING_LABEL[row.standing],
+            row.match.customerName
+              ? `${row.match.customerName}${row.countedWith ? ` (counted with ${row.countedWith})` : ''}`
+              : row.match.method === 'REJECTED'
+                ? 'None (decided in Admin)'
+                : row.match.suggestions.length
+                  ? `Not matched. Similar: ${row.match.suggestions.slice(0, 2).map((s) => s.name).join(', ')}`
+                  : 'Not matched',
+            row.match.customerId ? money(row.billed) : '—',
+            row.match.customerId ? money(row.billedPriorYear) : '—',
+            row.lastInvoice ?? '—',
+          ],
+        })),
+        { strong: true, cells: ['Total', '', `${matched} matched`, money(billed), money(prior), ''] },
+      ],
+      note: `Every account counts whatever its HubSpot stage.${unmatched ? ` ${unmatched} not matched to a QuickBooks customer, so ${unmatched === 1 ? 'its' : 'their'} billing is not included: match ${unmatched === 1 ? 'it' : 'them'} on Account billing → All HubSpot accounts.` : ''}${priorNote}`,
+    };
   }
 }

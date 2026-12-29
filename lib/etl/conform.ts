@@ -1811,7 +1811,7 @@ async function ownerNameMap(db: Database): Promise<Map<string, string>> {
   // Names already attributed to deals fill any gap, so a deals-only refresh
   // never blanks a leaderboard that was populated by an earlier owners load.
   for (const row of await db
-    .select({ ownerId: t.factDeal.ownerId, ownerName: t.factDeal.ownerName })
+    .selectDistinct({ ownerId: t.factDeal.ownerId, ownerName: t.factDeal.ownerName })
     .from(t.factDeal)
     .where(sql`${t.factDeal.ownerName} is not null`)) {
     if (row.ownerId && row.ownerName && !map.has(row.ownerId)) {
@@ -1860,6 +1860,7 @@ async function conformQboCustomers(
     PrimaryEmailAddr?: { Address?: string };
     WebAddr?: { URI?: string };
     Active?: boolean;
+    MetaData?: { CreateTime?: string };
   };
   const customers = pages.flatMap(
     (page) => ((page as { QueryResponse?: { Customer?: QboCustomer[] } }).QueryResponse?.Customer ?? []),
@@ -1881,6 +1882,8 @@ async function conformQboCustomers(
           emailDomain: email && !GENERIC_EMAIL_DOMAINS.has(email) ? email : null,
           webDomain: domainOf(customer.WebAddr?.URI),
           active: customer.Active !== false,
+          // The calendar day as QuickBooks states it, in the company's own time zone.
+          createdOn: customer.MetaData?.CreateTime?.match(/^\d{4}-\d{2}-\d{2}/)?.[0] ?? null,
           loadRunId,
         };
       });
@@ -1898,6 +1901,8 @@ async function conformQboCustomers(
           emailDomain: sql`excluded.email_domain`,
           webDomain: sql`excluded.web_domain`,
           active: sql`excluded.active`,
+          // Set once: a read without the field never blanks a day already known.
+          createdOn: sql`coalesce(excluded.created_on, ${t.dimQboCustomer.createdOn})`,
           loadRunId: sql`excluded.load_run_id`,
         },
       });
@@ -2295,28 +2300,44 @@ async function conformCompanies(
   loadRunId: string,
   records: HubspotObject[],
 ): Promise<number> {
-  let written = 0;
+  const ownerNames = await ownerNameMap(db);
 
+  // One statement per few hundred companies, not one each: the portal holds
+  // tens of thousands. The last copy of a company in the batch wins.
+  const byId = new Map<string, typeof t.factCompany.$inferInsert>();
   for (const record of records) {
     const p = record.properties ?? {};
-    const values = {
+    byId.set(record.id, {
       companyId: record.id,
       name: p.name ?? null,
       icpTier: p.hs_ideal_customer_profile ?? null,
       domain: p.domain ?? null,
+      ownerId: p.hubspot_owner_id || null,
+      ownerName: ownerNames.get(p.hubspot_owner_id ?? '') ?? null,
       divisionCode: null,
       loadRunId,
-    };
-
+    });
+  }
+  const rows = [...byId.values()];
+  for (let index = 0; index < rows.length; index += 300) {
     await db
       .insert(t.factCompany)
-      .values(values)
-      .onConflictDoUpdate({ target: t.factCompany.companyId, set: values });
-
-    written += 1;
+      .values(rows.slice(index, index + 300))
+      .onConflictDoUpdate({
+        target: t.factCompany.companyId,
+        set: {
+          name: sql`excluded.name`,
+          icpTier: sql`excluded.icp_tier`,
+          domain: sql`excluded.domain`,
+          ownerId: sql`excluded.owner_id`,
+          ownerName: sql`excluded.owner_name`,
+          divisionCode: sql`excluded.division_code`,
+          loadRunId: sql`excluded.load_run_id`,
+        },
+      });
   }
 
-  return written;
+  return records.length;
 }
 
 /** Stage ids and the names behind them. Loaded before deals, and read by them. */

@@ -101,6 +101,8 @@ const CONTACT_PROPERTIES = [
 const COMPANY_PROPERTIES = [
   'name',
   'domain',
+  // Whose account it is, with or without a deal on it.
+  'hubspot_owner_id',
   'hs_ideal_customer_profile',
   'lifecyclestage',
   LAST_MODIFIED,

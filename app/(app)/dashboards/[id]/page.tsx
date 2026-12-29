@@ -2,9 +2,9 @@ import { requirePage } from '@/lib/auth/access';
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
-import { ArrowLeft, Copy, Pencil, Sparkles, Trash2 } from 'lucide-react';
+import { ArrowLeft, Copy, Pencil, Sparkles } from 'lucide-react';
 import { getDb } from '@/lib/db/client';
-import { seesFinancials, seesRevenueMix } from '@/lib/auth/pages';
+import { dataFromPages, userPages } from '@/lib/auth/pages';
 import { loadDashboardContext, type SearchParams } from '@/lib/dashboards/context';
 import { monthsInRange } from '@/lib/dashboards/range';
 import { KPI_REGISTRY } from '@/lib/semantic/registry';
@@ -18,7 +18,8 @@ import { DealDrillProvider, DealList } from '@/components/charts/deal-drill';
 import { Card, CardHeader, DataTable, Td, Th, Unavailable } from '@/components/ui/primitives';
 import { DashboardFilterBar, type FilterOption } from '@/components/dashboards/filter-bar';
 import { DashboardEditor } from '@/components/dashboards/editor';
-import { deleteDashboardAction, duplicateDashboardAction } from '../actions';
+import { DeleteDashboardButton } from '@/components/dashboards/delete-button';
+import { duplicateDashboardAction } from '../actions';
 
 export const metadata: Metadata = { title: 'Dashboard' };
 export const dynamic = 'force-dynamic';
@@ -116,7 +117,7 @@ export default async function CustomDashboardPage({
   const editing = editable && query.edit === '1';
   const keep = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) if (typeof value === 'string' && key !== 'edit') keep.set(key, value);
-  const hasDealWidgets = dashboard.spec.widgets.some((widget) => widget.type === 'deals' || widget.type === 'dealList');
+  const hasDealWidgets = dashboard.spec.widgets.some((widget) => widget.type === 'deals' || widget.type === 'dealList' || widget.type === 'accountBilling');
 
   return (
     <div className="space-y-4">
@@ -156,12 +157,7 @@ export default async function CustomDashboardPage({
             </button>
           </form>
           {editable ? (
-            <form action={deleteDashboardAction}>
-              <input type="hidden" name="id" value={id} />
-              <button type="submit" className="inline-flex h-8 items-center gap-1.5 rounded-[6px] border px-3 text-[12px] text-[var(--text-muted)]" style={{ borderColor: 'var(--border)' }}>
-                <Trash2 size={12} aria-hidden /> Delete
-              </button>
-            </form>
+            <DeleteDashboardButton id={id} name={dashboard.name} />
           ) : null}
         </div>
       </header>
@@ -175,7 +171,7 @@ export default async function CustomDashboardPage({
             sources,
             linesOfBusiness: lobs,
             pipelines,
-            access: { pl: seesFinancials(user), revenueMix: seesRevenueMix(user) },
+            access: dataFromPages(userPages(user)),
           }}
         />
       ) : null}

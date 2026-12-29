@@ -106,7 +106,7 @@ const ENTITIES: EntityDescriptor[] = [
     label: 'Customers',
     cadence: 'DAILY',
     description:
-      'QuickBooks customers, with their parent and their email and website domains, so a HubSpot account can be matched to the customer QuickBooks bills.',
+      'QuickBooks customers, with their parent and their email and website domains, and the day each was set up, so a HubSpot account can be matched to the customer QuickBooks bills and a new logo can be told from an old one.',
   },
   {
     entity: 'invoices',
@@ -644,7 +644,7 @@ export const qboConnector: SourceConnector = {
         records = await queryAll(
           'Customer',
           undefined,
-          'Id, DisplayName, CompanyName, FullyQualifiedName, ParentRef, Job, PrimaryEmailAddr, WebAddr, Active',
+          'Id, DisplayName, CompanyName, FullyQualifiedName, ParentRef, Job, PrimaryEmailAddr, WebAddr, Active, MetaData',
         );
         break;
       case 'book_close': {

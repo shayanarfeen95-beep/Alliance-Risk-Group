@@ -9,6 +9,8 @@ import { useActionState, useState } from 'react';
 import { ArrowDown, ArrowUp, Pencil, Plus, Save, Trash2, X } from 'lucide-react';
 import { saveDashboardAction } from '@/app/(app)/dashboards/actions';
 import {
+  ACCOUNT_STAGE_LABELS,
+  ACCOUNT_STAGES,
   CHART_FORM_LABELS,
   CHART_FORMS,
   DEAL_GROUP_LABELS,
@@ -68,6 +70,8 @@ function defaultWidget(type: WidgetType, catalog: EditorCatalog): Widget {
       return { type, id, width: 'half', compare: 'prior_year' };
     case 'revenueMix':
       return { type, id, width: 'half', display: 'byLine' };
+    case 'accountBilling':
+      return { type, id, width: 'full', display: 'accounts', stage: 'all', limit: 100 };
     case 'text':
       return { type, id, width: 'full', body: '' };
   }
@@ -88,6 +92,8 @@ function describe(widget: Widget, catalog: EditorCatalog): string {
       return 'Profit & loss';
     case 'revenueMix':
       return `Revenue mix (${widget.display})`;
+    case 'accountBilling':
+      return `Billed by QuickBooks · ${ACCOUNT_STAGE_LABELS[widget.stage].toLowerCase()}`;
     case 'text':
       return widget.body.slice(0, 60) || 'Text';
   }
@@ -366,6 +372,16 @@ function WidgetForm({
         {widget.type === 'revenueMix'
           ? field('Show', select(widget.display, ['byLine', 'byMonth', 'table'] as const, { byLine: 'By business line (chart)', byMonth: 'By month (chart)', table: 'Table' }, (display) => patch({ display })))
           : null}
+
+        {widget.type === 'accountBilling' ? (
+          <>
+            {field('Show', select(widget.display, ['accounts', 'byMonth', 'total'] as const, { accounts: 'Account list', byMonth: 'By month (chart)', total: 'One number' }, (display) => patch({ display, width: display === 'total' ? 'third' : display === 'byMonth' ? 'half' : 'full' })))}
+            {field('Which accounts', select(widget.stage, ACCOUNT_STAGES, ACCOUNT_STAGE_LABELS, (stage) => patch({ stage })))}
+            {widget.display === 'accounts'
+              ? field('Rows', <input type="number" min={5} max={300} value={widget.limit} onChange={(e) => patch({ limit: Number(e.target.value) || 100 })} className={`${input} w-20`} style={inputStyle} />)
+              : null}
+          </>
+        ) : null}
 
         {widget.type === 'text'
           ? field('Text', <textarea value={widget.body} onChange={(e) => patch({ body: e.target.value })} rows={3} className="w-[480px] max-w-full rounded-[6px] border p-2 text-[12px]" style={inputStyle} />)

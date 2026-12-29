@@ -11,6 +11,8 @@ import { loadRevenueMix, sumLines, type MixCustomer, type MixLine, type RevenueM
 import { divisionGroups, groupLabel } from '@/lib/division-groups';
 import { StatTile } from '@/components/dashboard/stat-tile';
 import { ChartCard } from '@/components/charts/chart-card';
+import { MixLineTable, type MixTableLine } from '@/components/billing/mix-line-table';
+import { classificationOf } from '@/lib/billing/mix-accounts';
 import { Card, CardHeader, DataTable, Td, Th, Unavailable } from '@/components/ui/primitives';
 
 export const metadata: Metadata = { title: 'Revenue mix' };
@@ -73,8 +75,10 @@ export default async function RevenueMixPage({ searchParams }: { searchParams: P
 
   // Groups of business lines (e.g. Process Service = TP + LITS) as total rows.
   const groups = divisionCode === 'ARG_TOTAL'
-    ? divisionGroups(session.bundle.config, mix.lines.map((line) => line.key))
-        .map((group) => sumLines(`GROUP:${group.name}`, groupLabel(group), mix.lines.filter((line) => group.divisions.includes(line.key))))
+    ? divisionGroups(session.bundle.config, mix.lines.map((line) => line.key)).map((group) => {
+        const members = mix.lines.filter((line) => group.divisions.includes(line.key));
+        return { line: sumLines(`GROUP:${group.name}`, groupLabel(group), members), lineKeys: members.map((line) => line.key) };
+      })
     : [];
 
   // Every link keeps the page's period and division.
@@ -102,7 +106,7 @@ export default async function RevenueMixPage({ searchParams }: { searchParams: P
           <p className="mt-1 max-w-3xl text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
             Each business line&rsquo;s revenue in three parts that add up to it: what existing customers billed in the same
             months last year, how much that changed (growth, net of customers billing less or stopping), and new logos —
-            customers who had never billed ARG before. Calendar months against the same calendar months last year. From
+            accounts set up in QuickBooks during the period that were not there before. Calendar months against the same calendar months last year. From
             QuickBooks&rsquo; Income by Customer report, accrual basis, by class.
           </p>
           <p className="mt-0.5 text-[12px] text-[var(--text-muted)]">
@@ -151,9 +155,11 @@ export default async function RevenueMixPage({ searchParams }: { searchParams: P
               style={{ background: 'var(--status-serious-wash, var(--surface-2))', color: 'var(--text-secondary)' }}
             >
               Only {mix.monthsOfHistory} month{mix.monthsOfHistory === 1 ? '' : 's'} of customer history sit before this
-              period, so a customer who last billed before {mix.historyFrom?.slice(0, 7)} counts as a new logo.
+              period{mix.setUpDatesLoaded ? '. Older customers are recognised by the day they were set up in QuickBooks.' : `, so a customer who last billed before ${mix.historyFrom?.slice(0, 7)} counts as a new logo.`}
             </p>
           ) : null}
+
+          <NewLogoNotes mix={mix} />
 
           <Tiles mix={mix} priorLabel={priorLabel} periodLabel={periodLabel} />
 
@@ -163,7 +169,7 @@ export default async function RevenueMixPage({ searchParams }: { searchParams: P
           {tab === 'existing' ? (
             <CustomerList
               title="Existing revenue — by customer"
-              subtitle={`Customers who had billed ARG before ${periodLabel}: what each billed in ${priorLabel} (the base) and in ${periodLabel}.`}
+              subtitle={`Customers already in QuickBooks before ${periodLabel}: what each billed in ${priorLabel} (the base) and in ${periodLabel}.`}
               rows={mix.customers.filter((row) => row.kind !== 'new').sort((a, b) => b.priorYear - a.priorYear)}
               mode="existing"
             />
@@ -174,9 +180,10 @@ export default async function RevenueMixPage({ searchParams }: { searchParams: P
           {tab === 'new' ? (
             <CustomerList
               title="New logos — by customer"
-              subtitle={`Customers whose first-ever QuickBooks income falls in ${periodLabel}. A customer is a QuickBooks account number: renamed or duplicate records under one number count once.`}
+              subtitle={`Accounts set up in QuickBooks during ${periodLabel} that had never billed before it. Records with the same account number or the same name count as one account.`}
               rows={mix.customers.filter((row) => row.kind === 'new').sort((a, b) => b.revenue - a.revenue)}
               mode="new"
+              from={months[0]!.slice(0, 7)}
             />
           ) : null}
         </>
@@ -191,6 +198,42 @@ function shift(month: string): string {
 
 const money = (value: number) => formatNumber(value, 'currency');
 const pct = (part: number, whole: number) => (whole ? `${Math.round((part / whole) * 100)}%` : '—');
+
+/** What the reader needs to know about how new logos were decided, only when there is something to say. */
+function NewLogoNotes({ mix }: { mix: RevenueMix }) {
+  const earlier = mix.firstBilledSetUpEarlier;
+  const doubles = mix.possibleDuplicates;
+  const box = 'rounded-[var(--radius)] px-3 py-2 text-[12px] leading-relaxed';
+  if (!mix.setUpDatesLoaded) {
+    return (
+      <p className={box} style={{ background: 'var(--status-warning-wash, var(--surface-2))', color: 'var(--text-primary)' }}>
+        New logos are provisional. The day each customer was set up in QuickBooks has not been read yet, so a new logo is
+        any customer billing for the first time. Pull QuickBooks &ldquo;Customers&rdquo; in{' '}
+        <Link href="/admin?tab=data" className="underline underline-offset-2">Admin → Data &amp; pulls</Link> to apply the
+        set-up date.
+      </p>
+    );
+  }
+  if (!earlier.customers && !doubles.customers) return null;
+  return (
+    <div className={box} style={{ background: 'var(--surface-2)', color: 'var(--text-secondary)' }}>
+      {earlier.customers ? (
+        <p>
+          {formatNumber(earlier.customers, 'count')} customer{earlier.customers === 1 ? '' : 's'} ({money(earlier.revenue)})
+          billed for the first time this period but {earlier.customers === 1 ? 'was' : 'were'} set up in QuickBooks before
+          it, so they are existing growth, not new logos.
+        </p>
+      ) : null}
+      {doubles.customers ? (
+        <p>
+          {formatNumber(doubles.customers, 'count')} new logo{doubles.customers === 1 ? '' : 's'} ({money(doubles.revenue)})
+          may be an older client under another name. They are marked in the New logos list; giving both records the same
+          account number in QuickBooks counts them as one.
+        </p>
+      ) : null}
+    </div>
+  );
+}
 
 function Tiles({ mix, priorLabel, periodLabel }: { mix: RevenueMix; priorLabel: string; periodLabel: string }) {
   const t = mix.total;
@@ -208,7 +251,7 @@ function Tiles({ mix, priorLabel, periodLabel }: { mix: RevenueMix; priorLabel: 
         value={t.existingBase}
         valueFormat="currency"
         detail={`What existing customers billed in ${priorLabel}`}
-        basis="Customers who had billed ARG before the period: their revenue in the same months last year."
+        basis="Customers already in QuickBooks before the period: their revenue in the same months last year."
       />
       <StatTile
         label="Existing growth"
@@ -222,7 +265,7 @@ function Tiles({ mix, priorLabel, periodLabel }: { mix: RevenueMix; priorLabel: 
         value={t.netNew}
         valueFormat="currency"
         detail={`${pct(t.netNew, t.total)} of revenue · ${formatNumber(t.newCustomers, 'count')} customers`}
-        basis="Customers that had never billed ARG, in any business line, before the period."
+        basis="Accounts set up in QuickBooks inside the period, with no billing in any business line before it."
       />
     </div>
   );
@@ -236,12 +279,34 @@ function Overview({
   divisionCode,
 }: {
   mix: RevenueMix;
-  groups: MixLine[];
+  groups: Array<{ line: MixLine; lineKeys: string[] }>;
   periodLabel: string;
   priorLabel: string;
   divisionCode: string;
 }) {
-  const rows = [...mix.lines, ...groups, ...(divisionCode === 'ARG_TOTAL' ? [mix.total] : [])];
+  const asRow = (line: MixLine, lineKeys: string[] | null): MixTableLine => ({
+    key: line.key,
+    label: line.label,
+    classes: line.classes,
+    lineKeys,
+    priorYearTotal: line.priorYearTotal,
+    existingBase: line.existingBase,
+    existingGrowth: line.existingGrowth,
+    netNew: line.netNew,
+    total: line.total,
+    existingIncrease: line.existingIncrease,
+    existingDecline: line.existingDecline,
+    lostRevenue: line.lostRevenue,
+    crossSell: line.crossSell,
+    counts: Number.isNaN(line.existingCustomers)
+      ? null
+      : { existing: line.existingCustomers, new: line.newCustomers, lost: line.lostCustomers },
+  });
+  const rows = [
+    ...mix.lines.map((line) => asRow(line, [line.key])),
+    ...groups.map((group) => asRow(group.line, group.lineKeys)),
+    ...(divisionCode === 'ARG_TOTAL' ? [asRow(mix.total, null)] : []),
+  ];
   return (
     <>
       <div className="grid gap-4 xl:grid-cols-2">
@@ -253,13 +318,13 @@ function Overview({
             { id: 'growth', label: 'Existing growth', color: 'var(--series-2)' },
             { id: 'netNew', label: 'New logos', color: 'var(--series-3)' },
           ]}
-          data={[...mix.lines, ...groups]
+          data={[...mix.lines, ...groups.map((group) => group.line)]
             .filter((line) => Math.abs(line.total) >= Math.abs(mix.total.total) * 0.01)
             .map((line) => ({ x: line.key, xLabel: line.label, base: line.existingBase, growth: line.existingGrowth, netNew: line.netNew }))}
           form="stackedBar"
           valueFormat="currency"
           height={300}
-          definition="Existing revenue: what customers who had billed ARG before the period billed in the same months last year. Existing growth: what they bill now less that — net, so customers billing less or nothing pull it down (drawn below zero when negative). New logos: customers who had never billed ARG. A customer is a QuickBooks account number."
+          definition="Existing revenue: what customers already in QuickBooks before the period billed in the same months last year. Existing growth: what they bill now less that — net, so customers billing less or nothing pull it down (drawn below zero when negative). New logos: accounts set up in QuickBooks inside the period. Records with the same account number or name are one customer."
         />
         <ChartCard
           title="Month by month"
@@ -285,55 +350,13 @@ function Overview({
 
       <Card>
         <CardHeader title="By business line" subtitle={`QuickBooks classes grouped into ARG's divisions · ${periodLabel} against ${priorLabel}`} />
-        <DataTable>
-          <thead>
-            <tr>
-              <Th align="left">Business line</Th>
-              <Th title="Every customer's revenue in the same months last year">{priorLabel}</Th>
-              <Th title="Existing customers' revenue in the same months last year">Existing revenue (base)</Th>
-              <Th title="Existing customers' revenue now less the base — net">Existing growth</Th>
-              <Th>New logos</Th>
-              <Th>Revenue</Th>
-              <Th>Growth %</Th>
-              <Th title="Existing customers billing more than last year">↑ Billing more</Th>
-              <Th title="Existing customers billing less than last year">↓ Billing less</Th>
-              <Th title="Billed last year, nothing this period">✕ Lost</Th>
-              <Th title="Existing customers new to this business line — part of 'billing more'">of which cross-sell</Th>
-              <Th>Customers: existing · new · lost</Th>
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((line) => {
-              const isGroup = line.key.startsWith('GROUP:');
-              const isTotal = line.key === 'ARG_TOTAL';
-              return (
-                <tr key={line.key} style={isTotal || isGroup ? { fontWeight: 600, background: isGroup ? 'var(--surface-2)' : undefined } : undefined}>
-                  <Td align="left" numeric={false}>
-                    {line.label}
-                    {!isGroup && line.classes.length ? (
-                      <span className="block text-[10.5px] font-normal text-[var(--text-muted)]">QuickBooks: {line.classes.join(', ')}</span>
-                    ) : null}
-                  </Td>
-                  <Td muted>{money(line.priorYearTotal)}</Td>
-                  <Td>{money(line.existingBase)}</Td>
-                  <Td>{money(line.existingGrowth)}</Td>
-                  <Td>{money(line.netNew)}</Td>
-                  <Td>{money(line.total)}</Td>
-                  <Td muted>{line.priorYearTotal ? formatNumber((line.total - line.priorYearTotal) / Math.abs(line.priorYearTotal), 'percent') : '—'}</Td>
-                  <Td muted>{money(line.existingIncrease)}</Td>
-                  <Td muted>{money(-line.existingDecline)}</Td>
-                  <Td muted>{money(-line.lostRevenue)}</Td>
-                  <Td muted>{isTotal ? '—' : money(line.crossSell)}</Td>
-                  <Td muted>
-                    {Number.isNaN(line.existingCustomers)
-                      ? '—'
-                      : `${formatNumber(line.existingCustomers, 'count')} · ${formatNumber(line.newCustomers, 'count')} · ${formatNumber(line.lostCustomers, 'count')}`}
-                  </Td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </DataTable>
+        <MixLineTable
+          lines={rows}
+          customers={mix.customers}
+          from={mix.months[0]!.slice(0, 7)}
+          periodLabel={periodLabel}
+          priorLabel={priorLabel}
+        />
         <p className="mt-2 text-[11px] leading-relaxed text-[var(--text-muted)]">
           Existing revenue + existing growth + new logos = revenue. Existing growth = billing more − billing less − lost.
           Shaded rows add business lines together (Admin → Class mapping → Division groups); they move nothing between
@@ -381,11 +404,14 @@ function CustomerList({
   subtitle,
   rows,
   mode,
+  from,
 }: {
   title: string;
   subtitle: string;
   rows: MixCustomer[];
   mode: 'existing' | 'growth' | 'new';
+  /** The period's first month, for the new-logo reason. */
+  from?: string;
 }) {
   const total = rows.reduce((sum, row) => sum + row.revenue, 0);
   const prior = rows.reduce((sum, row) => sum + row.priorYear, 0);
@@ -405,7 +431,9 @@ function CustomerList({
               <Th align="left">Business line</Th>
               {mode === 'new' ? null : <Th>Same months last year</Th>}
               <Th>This period</Th>
-              {mode === 'new' ? <Th>First billed</Th> : <Th>Change</Th>}
+              {mode === 'new' ? <Th>Set up in QuickBooks</Th> : <Th>Change</Th>}
+              {mode === 'new' ? <Th>First billed</Th> : null}
+              {mode === 'new' ? <Th align="left">Why it is new</Th> : null}
             </tr>
           </thead>
           <tbody>
@@ -415,13 +443,18 @@ function CustomerList({
                   {row.name}
                   {row.kind === 'lost' ? <span className="ml-1 text-[10.5px] text-[var(--text-muted)]">(no revenue this period)</span> : null}
                   {row.alsoIncludes.length ? (
-                    <span className="block text-[10.5px] text-[var(--text-muted)]">Same account number: {row.alsoIncludes.join(' · ')}</span>
+                    <span className="block text-[10.5px] text-[var(--text-muted)]">Counted together: {row.alsoIncludes.join(' · ')}</span>
+                  ) : null}
+                  {row.possibleMatch ? (
+                    <span className="block text-[11px]" style={{ color: 'var(--status-serious)' }}>Possible duplicate of {row.possibleMatch}</span>
                   ) : null}
                 </Td>
                 <Td align="left" numeric={false} muted>{row.line}</Td>
                 {mode === 'new' ? null : <Td muted>{money(row.priorYear)}</Td>}
                 <Td>{money(row.revenue)}</Td>
-                {mode === 'new' ? <Td muted>{row.firstMonth}</Td> : <Td>{money(row.revenue - row.priorYear)}</Td>}
+                {mode === 'new' ? <Td muted>{row.setUpOn ?? 'Not read yet'}</Td> : <Td>{money(row.revenue - row.priorYear)}</Td>}
+                {mode === 'new' ? <Td muted>{row.firstMonth}</Td> : null}
+                {mode === 'new' ? <Td align="left" numeric={false} muted>{classificationOf(row, from ?? '')}</Td> : null}
               </tr>
             ))}
           </tbody>

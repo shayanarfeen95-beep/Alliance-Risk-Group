@@ -11,7 +11,8 @@ import { PullIndicator } from '@/components/admin/pull-indicator';
 import { UserManager } from '@/components/admin/user-manager';
 import { ClassMapping } from '@/components/admin/class-mapping';
 import { AccountMatching } from '@/components/admin/account-matching';
-import { listCustomerOptions, loadAccountBilling } from '@/lib/billing/accounts';
+import { listCustomerOptions } from '@/lib/billing/accounts';
+import { loadOwnerAccounts } from '@/lib/billing/by-owner';
 import { openSemanticSession } from '@/lib/semantic/resolve';
 import { DataHealthPanel } from '@/components/admin/data-health';
 import {
@@ -742,22 +743,40 @@ async function accountMatchingTab(
   const month = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}-01` as const;
   const session = await openSemanticSession(db, user, month);
   const [model, customers] = await Promise.all([
-    loadAccountBilling(db, session, {
-      wonFrom: new Date(Date.UTC(now.getUTCFullYear() - 2, now.getUTCMonth(), 1)),
-      wonTo: new Date(now.getTime() + 86_400_000),
+    loadOwnerAccounts(db, session, {
+      owners: null,
+      start: new Date(Date.UTC(now.getUTCFullYear(), 0, 1)),
+      endExclusive: new Date(now.getTime() + 86_400_000),
     }),
     listCustomerOptions(db),
   ]);
+  const closedOn = new Map(session.bundle.deals.map((deal) => [deal.dealId, deal]));
+  const rows = model.rows.map((row) => {
+    const won = row.deals.map((deal) => closedOn.get(deal.id)).filter((deal) => deal?.isClosedWon);
+    const days = won.map((deal) => deal!.closedate?.toISOString().slice(0, 10)).filter((d): d is string => Boolean(d));
+    return {
+      key: row.key,
+      companyId: row.companyId,
+      account: row.account,
+      owners: row.owners,
+      match: row.match,
+      stages: row.stages,
+      wonOn: days.sort()[0] ?? null,
+      booked: won.reduce((sum, deal) => sum + deal!.amount.toNumber(), 0),
+    };
+  });
+  // Won accounts first, largest first: those are the ones money hangs on.
+  rows.sort((a, b) => Number(Boolean(b.wonOn)) - Number(Boolean(a.wonOn)) || b.booked - a.booked || a.account.localeCompare(b.account));
   return (
     <div className="space-y-3">
       <p className="max-w-3xl text-[12px] leading-relaxed text-[var(--text-secondary)]">
-        HubSpot and QuickBooks do not share an account id, so each account won in HubSpot is matched to the QuickBooks
-        customer it is billed as: by a shared domain first, then by the same name. Those matches are counted on the
-        Account billing page and labelled as suggested. Confirm them here, pick another customer, or mark an account as
-        having no QuickBooks customer — a decision here always wins.
+        HubSpot and QuickBooks do not share an account id, so each HubSpot account is matched to the QuickBooks customer
+        it is billed as: by a shared domain first, then by the same name. Its deal stage does not matter. Those matches
+        are counted and labelled as suggested. Confirm them here, pick another customer, or mark an account as having no
+        QuickBooks customer. A decision here always wins.
       </p>
       {model.unavailable ? <p className="text-[12px] text-[var(--text-muted)]">{model.unavailable}</p> : null}
-      <AccountMatching rows={model.rows} customers={customers} canEdit={can(user, 'EDIT_MAPPINGS')} />
+      <AccountMatching rows={rows} customers={customers} canEdit={can(user, 'EDIT_MAPPINGS')} />
     </div>
   );
 }

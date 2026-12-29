@@ -17,6 +17,7 @@ import { d } from '@/lib/money';
 import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import * as t from '@/lib/db/schema';
 import type { Database } from '@/lib/db/client';
+import { cachedByVersion } from '@/lib/db/versioned-cache';
 import {
   addMonths,
   monthBounds,
@@ -326,6 +327,22 @@ function bundleMonths(period: PeriodContext): MonthKey[] {
 }
 
 export async function loadFactBundle(
+  db: Database,
+  period: PeriodContext,
+  allowedDivisions: string[],
+): Promise<FactBundle> {
+  // Entitlements are part of the key: a bundle read for one set of divisions is
+  // never handed to somebody with another. A shallow copy, because a session
+  // without financial access empties its own bundle's maps by replacing them.
+  const bundle = await cachedByVersion(
+    db,
+    `bundle|${period.month}|${[...allowedDivisions].sort().join(',')}`,
+    () => readFactBundle(db, period, allowedDivisions),
+  );
+  return { ...bundle };
+}
+
+async function readFactBundle(
   db: Database,
   period: PeriodContext,
   allowedDivisions: string[],

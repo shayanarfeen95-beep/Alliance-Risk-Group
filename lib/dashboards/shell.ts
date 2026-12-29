@@ -1,6 +1,7 @@
 import 'server-only';
 import { desc, eq, sql } from 'drizzle-orm';
 import { getDb } from '@/lib/db/client';
+import { cachedByVersion } from '@/lib/db/versioned-cache';
 import * as t from '@/lib/db/schema';
 import { chooseDefaultMonth, remainingMonthsOfYear } from './range';
 
@@ -41,7 +42,8 @@ export async function loadShellData(
 ): Promise<ShellData> {
   const db = await getDb();
 
-  const [allMonthRows, divisionRows, configRows, reconRows, failureRows, lastRun] = await Promise.all([
+  // The same for everyone; entitlements are applied to the result below.
+  const [allMonthRows, divisionRows, configRows, reconRows, failureRows, lastRun] = await cachedByVersion(db, 'shell', async () => Promise.all([
     db
       .select({ periodMonth: t.dimPeriod.periodMonth, isClosed: t.dimPeriod.isClosed })
       .from(t.dimPeriod)
@@ -81,7 +83,7 @@ export async function loadShellData(
       .where(eq(t.loadRun.status, 'SUCCEEDED'))
       .orderBy(sql`${t.loadRun.finishedAt} desc nulls last`)
       .limit(1),
-  ]);
+  ]));
 
   const config = new Map(configRows.map((row) => [row.key, row]));
   const reconRow = reconRows[0];
