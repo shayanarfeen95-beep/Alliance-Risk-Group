@@ -43,7 +43,8 @@ const API = 'https://api.hubapi.com';
  *
  * HubSpot stamps it on every object and updates it on every change, which makes
  * it the only field that can answer "what is new since last time" without
- * walking the whole portal to find out.
+ * walking the whole portal to find out. Contacts are the exception: theirs is
+ * `lastmodifieddate` (see INCREMENTAL_ENTITIES).
  */
 const LAST_MODIFIED = 'hs_lastmodifieddate';
 
@@ -448,6 +449,9 @@ function parseCursor(raw: string | null | undefined): IncrementalCursor | null {
   return null;
 }
 
+/** HubSpot answers HTTP 400 to a search asked for anything past this many results. */
+const SEARCH_RESULT_CAP = 10_000;
+
 interface SearchPage {
   total?: number;
   results?: Array<{ id: string; properties?: Record<string, string | null> }>;
@@ -512,14 +516,21 @@ async function fetchChanged(
      * is one alternative: a record matching any of them is read.
      */
     filterGroups?: SearchFilter[][];
+    /** The property this object keeps its last change in. */
+    modifiedProperty?: string;
   } = {},
 ): Promise<{ records: RawRecord[]; nextCursor: string | null; watermark: Date | null }> {
   const path = `/crm/v3/objects/${object}`;
   const pageSize = config.pageSize ?? 100;
+  const modifiedProperty = config.modifiedProperty ?? LAST_MODIFIED;
+  // HubSpot hands back an `after` that points past its own cap and then refuses
+  // it, so the cap has to be seen coming: a pull that kept that token failed on
+  // the same request every day.
+  const pastCap = (token: string | undefined) => Number(token ?? 0) + pageSize > SEARCH_RESULT_CAP;
 
   const resumed = parseCursor(options?.cursor);
   let since = resumed?.since ?? options?.since?.getTime() ?? 0;
-  let after = resumed?.after;
+  let after = pastCap(resumed?.after) ? undefined : resumed?.after;
 
   const records: RawRecord[] = [];
   let watermark: Date | null = null;
@@ -528,14 +539,14 @@ async function fetchChanged(
     const page = await post<SearchPage>(`${path}/search`, {
       filterGroups: (config.filterGroups?.length ? config.filterGroups : [[]]).map((group) => ({
         filters: [
-          { propertyName: 'hs_lastmodifieddate', operator: 'GTE', value: String(since) },
+          { propertyName: modifiedProperty, operator: 'GTE', value: String(since) },
           ...group,
         ],
       })),
       // Ascending, so an exhausted query can be restarted from the last record
       // rather than from the beginning.
-      sorts: [{ propertyName: 'hs_lastmodifieddate', direction: 'ASCENDING' }],
-      properties: ['hs_lastmodifieddate'],
+      sorts: [{ propertyName: modifiedProperty, direction: 'ASCENDING' }],
+      properties: [modifiedProperty],
       limit: pageSize,
       ...(after ? { after } : {}),
     });
@@ -564,7 +575,7 @@ async function fetchChanged(
     }
 
     for (const hit of hits) {
-      const modified = hit.properties?.hs_lastmodifieddate;
+      const modified = hit.properties?.[modifiedProperty];
       const parsed = modified ? new Date(modified) : null;
       if (parsed && !Number.isNaN(parsed.getTime())) {
         if (!watermark || parsed > watermark) watermark = parsed;
@@ -572,14 +583,23 @@ async function fetchChanged(
     }
 
     after = page.paging?.next?.after;
+    const capped = after !== undefined && pastCap(after);
 
-    if (!after) {
-      // Either the query is finished, or it hit HubSpot's ten-thousand cap. The
-      // two are indistinguishable from here, so if the total says there is more,
-      // restart from the last timestamp seen rather than declaring done.
-      const more = (page.total ?? 0) > records.length && watermark;
+    if (!after || capped) {
+      // Either the query is finished, or it reached HubSpot's cap. At the cap,
+      // or if the total says there is more, restart from the last timestamp
+      // seen rather than declaring done.
+      const more = capped || ((page.total ?? 0) > records.length && watermark);
       if (!more) return { records, nextCursor: null, watermark };
+      if (capped && (!watermark || watermark.getTime() <= since)) {
+        // More records share one timestamp than HubSpot will page through, so
+        // restarting would read the same ones for ever.
+        throw new Error(
+          `HubSpot changed more than ${SEARCH_RESULT_CAP.toLocaleString('en-US')} ${object} at the same moment, which its search cannot list. Use "Re-import everything" for this one.`,
+        );
+      }
 
+      after = undefined;
       since = watermark!.getTime();
       if (budgetSpent(options, records.length)) {
         return { records, nextCursor: JSON.stringify({ since }), watermark };
@@ -655,6 +675,7 @@ const INCREMENTAL_ENTITIES: Record<
     withHistory?: string[];
     associateTo?: string;
     filterGroups?: () => Promise<SearchFilter[][]>;
+    modifiedProperty?: string;
   }
 > = {
   deals: {
@@ -663,10 +684,13 @@ const INCREMENTAL_ENTITIES: Record<
     withHistory: ['dealstage'],
     associateTo: 'companies',
   },
+  // Contacts keep their last change in `lastmodifieddate`; the prefixed name
+  // every other object uses is empty on them, so asking by it found nothing.
   contacts: {
     object: 'contacts',
     properties: contactProperties,
     withHistory: ['lifecyclestage'],
+    modifiedProperty: 'lastmodifieddate',
   },
   // The contacts an SQL can be: those with HubSpot's date entered MQL, and
   // those whose Lead Source is one of the SQL sources (whose MQL date may only
@@ -678,6 +702,7 @@ const INCREMENTAL_ENTITIES: Record<
     properties: contactProperties,
     withHistory: ['lifecyclestage'],
     filterGroups: sqlCandidateFilters,
+    modifiedProperty: 'lastmodifieddate',
   },
   meetings: {
     object: 'meetings',
@@ -733,6 +758,7 @@ export const hubspotConnector: SourceConnector = {
         associateTo: config.associateTo,
         pageSize: config.withHistory?.length ? HISTORY_PAGE_SIZE : DEFAULT_PAGE_SIZE,
         filterGroups: config.filterGroups ? await config.filterGroups() : undefined,
+        modifiedProperty: config.modifiedProperty,
       });
 
       return {

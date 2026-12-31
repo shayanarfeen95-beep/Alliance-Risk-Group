@@ -44,6 +44,14 @@ export async function createDashboardAction(formData: FormData): Promise<void> {
     if (untouched) redirect(dashboardHref(untouched));
   }
   const name = String(formData.get('name') ?? '').trim() || template?.name || 'New dashboard';
+  // The same for a blank one: pressing Create again opens the empty dashboard
+  // already waiting, rather than adding another.
+  if (!template) {
+    const blank = (await listDashboards(await getDb(), current)).find(
+      (entry) => entry.createdByUserId === current.id && entry.name === name && entry.spec.widgets.length === 0,
+    );
+    if (blank) redirect(dashboardHref(blank, { edit: '1' }));
+  }
   const created = await createDashboard(await getDb(), current, {
     name,
     description: template?.description ?? null,

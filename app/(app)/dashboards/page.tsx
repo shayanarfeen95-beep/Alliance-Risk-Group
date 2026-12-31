@@ -6,6 +6,7 @@ import { dataFromPages, userPages } from '@/lib/auth/pages';
 import { canEditDashboard, listDashboards } from '@/lib/dashboards/custom/store';
 import { DASHBOARD_TEMPLATES, WIDGET_TYPE_LABELS, dashboardHref } from '@/lib/dashboards/custom/spec';
 import { Card, CardHeader } from '@/components/ui/primitives';
+import { SubmitButton } from '@/components/dashboards/submit-button';
 import { DashboardGallery } from '@/components/dashboards/gallery';
 import { createDashboardAction } from './actions';
 
@@ -46,13 +47,13 @@ export default async function DashboardsPage() {
               className="h-9 min-w-[220px] flex-1 rounded-[6px] border px-2.5 text-[12.5px]"
               style={{ borderColor: 'var(--border-strong)', background: 'var(--surface-1)' }}
             />
-            <button
-              type="submit"
+            <SubmitButton
+              busy="Creating…"
               className="inline-flex h-9 items-center gap-1.5 rounded-[6px] px-3 text-[12.5px] font-semibold"
               style={{ background: 'var(--text-primary)', color: 'var(--text-inverse)' }}
             >
               <Plus size={14} aria-hidden /> Create
-            </button>
+            </SubmitButton>
           </form>
           <p className="mt-3 flex items-start gap-1.5 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
             <Sparkles size={13} className="mt-0.5 shrink-0" aria-hidden />
@@ -67,8 +68,8 @@ export default async function DashboardsPage() {
             {templates.map((template) => (
               <form key={template.id} action={createDashboardAction}>
                 <input type="hidden" name="template" value={template.id} />
-                <button
-                  type="submit"
+                <SubmitButton
+                  busy="Opening…"
                   className="flex h-full w-full flex-col items-start gap-1 rounded-[8px] border p-3 text-left transition-colors hover:bg-[var(--surface-2)]"
                   style={{ borderColor: 'var(--border)' }}
                 >
@@ -77,7 +78,7 @@ export default async function DashboardsPage() {
                   </span>
                   <span className="text-[11.5px] leading-snug text-[var(--text-secondary)]">{template.description}</span>
                   <span className="text-[10.5px] text-[var(--text-muted)]">{template.spec.widgets.length} widgets</span>
-                </button>
+                </SubmitButton>
               </form>
             ))}
           </div>

@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, desc, eq, gte, inArray, lt, lte, sql } from 'drizzle-orm';
+import { gt, and, desc, eq, gte, inArray, lt, lte, sql } from 'drizzle-orm';
 import type { Database } from '@/lib/db/client';
 import * as t from '@/lib/db/schema';
 import type { SessionUser } from '@/lib/auth/session';
@@ -71,6 +71,8 @@ export interface SliceBudget {
 /** Where a run is resuming from, kept on `load_run.plan`. */
 interface RunPlan {
   startedFrom?: string;
+  /** The set of fields this run reads its records with; see HUBSPOT_FIELDS_VERSION. */
+  fieldsVersion?: string | null;
   cursor?: string | null;
   slices?: number;
   /** Newest source-side change seen so far in this run, across all its slices. */
@@ -376,7 +378,9 @@ export async function executeLoadRun(
         db,
         run.sourceSystem as SourceSystemCode,
         run.entity,
-        highWatermark(priorPlan, batch.watermark ?? null),
+        // Nothing changed is not "never read": keep the position, or the next
+        // pull walks the whole portal again.
+        highWatermark(priorPlan, batch.watermark ?? null) ?? since,
         batch.records.length,
       );
     }
@@ -559,7 +563,12 @@ export async function runLoad(
   // when a new run started. Now the newest unfinished run for this entity hands
   // its cursor over.
   if (!options.fullRefresh) {
-    const resumable = await unfinishedRun(db, input.source, input.entity);
+    const unfinished = await unfinishedRun(db, input.source, input.entity);
+    // Unless the entity is now read with other fields. Finishing the old pass
+    // would record every record as having them, when only the last few would.
+    const wanted = connector.fieldsVersion?.(input.entity) ?? null;
+    const sameFields = !wanted || (unfinished?.plan as RunPlan | null)?.fieldsVersion === wanted;
+    const resumable = sameFields ? unfinished : null;
 
     // Still RUNNING: continue it, so one pass over an entity stays one run and
     // the row counts keep accumulating rather than fragmenting per attempt.
@@ -613,6 +622,7 @@ async function startRun(
       confirmedAt: new Date(),
       plan: {
         startedFrom: 'admin_sync',
+        fieldsVersion: getConnector(input.source).fieldsVersion?.(input.entity) ?? null,
         ...(resume
           ? { cursor: resume.cursor, watermark: resume.watermark, resumedFrom: resume.resumedFrom }
           : {}),
@@ -653,6 +663,21 @@ async function unfinishedRun(
     .limit(1);
 
   if (!row) return null;
+  // Superseded: the entity has been read to the end since, so the old position
+  // is behind it.
+  const [finished] = await db
+    .select({ id: t.loadRun.id })
+    .from(t.loadRun)
+    .where(
+      and(
+        eq(t.loadRun.sourceSystem, source),
+        eq(t.loadRun.entity, entity),
+        eq(t.loadRun.status, 'SUCCEEDED'),
+        gt(t.loadRun.startedAt, row.startedAt),
+      ),
+    )
+    .limit(1);
+  if (finished) return null;
   // A failed run with no cursor has nothing to offer; starting fresh is right.
   if (row.status === 'FAILED' && !(row.plan as RunPlan | null)?.cursor) return null;
   return row;
