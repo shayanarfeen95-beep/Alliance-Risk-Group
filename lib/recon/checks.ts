@@ -219,31 +219,44 @@ export async function checkDivisionSumsTieToTotal(
     });
   }
 
-  // The four divisions must actually be present in the period being reported,
-  // or "the sum of the four" is quietly the sum of three.
+  // The divisions must actually be present in the period being reported, or
+  // "the sum of the four" is quietly the sum of three. A division counts from
+  // the first month it has a P&L: Process Service began in June 2023, and the
+  // months before it are whole without it.
+  const started = await db
+    .select({ divisionCode: t.factPlActual.divisionCode, from: sql<string>`min(${t.factPlActual.periodMonth})::text` })
+    .from(t.factPlActual)
+    .groupBy(t.factPlActual.divisionCode);
   const plRows = await db
     .select({
       periodMonth: t.factPlActual.periodMonth,
-      count: sql<number>`count(*)::int`,
+      present: sql<string>`string_agg(${t.factPlActual.divisionCode}, ',')`,
     })
     .from(t.factPlActual)
     .where(windowFilter(t.factPlActual.periodMonth, options))
     .groupBy(t.factPlActual.periodMonth);
 
   for (const row of plRows) {
-    const complete = row.count === activeCodes.length;
+    const month = String(row.periodMonth).slice(0, 10);
+    const present = new Set(row.present.split(','));
+    const notYet = activeCodes.filter((code) => (started.find((entry) => entry.divisionCode === code)?.from ?? '') > month);
+    const missing = activeCodes.filter((code) => !present.has(code) && !notYet.includes(code));
+    const expected = activeCodes.length - notYet.length;
     findings.push({
       checkId: 'DIVISION_SUMS_TIE_TO_TOTAL',
       checkName: 'All divisions present in period',
       periodMonth: row.periodMonth,
       divisionCode: null,
-      status: complete ? 'PASS' : 'FAIL',
-      expected: new Decimal(activeCodes.length),
-      actual: new Decimal(row.count),
-      variance: new Decimal(row.count - activeCodes.length),
-      detail: complete
-        ? `All ${activeCodes.length} divisions reported.`
-        : `Only ${row.count} of ${activeCodes.length} divisions reported. ARG Total for this period is incomplete and must not be displayed as a total.`,
+      status: missing.length === 0 ? 'PASS' : 'FAIL',
+      expected: new Decimal(expected),
+      actual: new Decimal(expected - missing.length),
+      variance: new Decimal(-missing.length),
+      detail:
+        missing.length === 0
+          ? notYet.length
+            ? `Every division that had started reported; ${notYet.join(', ')} began later.`
+            : `All ${activeCodes.length} divisions reported.`
+          : `${missing.join(', ')} did not report. ARG Total for this period is incomplete and must not be displayed as a total.`,
     });
   }
 

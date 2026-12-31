@@ -208,7 +208,7 @@ export async function loadOwnerAccounts(
     return {
       key,
       companyId,
-      account: company?.name ?? (accountPartOfDealName(deals[0]?.dealName ?? null) || key),
+      account: company?.name || accountPartOfDealName(deals[0]?.dealName ?? null) || company?.domain || `Unnamed HubSpot company ${key}`,
       owners: [...new Set([...deals.map(ownerOf), ...(company?.ownerName ? [company.ownerName] : [])])],
       standing: deals.some((deal) => deal.isClosedWon)
         ? 'WON'
