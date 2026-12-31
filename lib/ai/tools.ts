@@ -940,6 +940,9 @@ const getFinanceOverview: ToolDefinition = {
               asOf: model.aging.ar.asOf,
               over60Days: `${money(model.aging.ar.over60)} (${pct(model.aging.ar.total ? model.aging.ar.over60 / model.aging.ar.total : null)})`,
               buckets: model.aging.ar.buckets.map((b) => ({ bucket: b.label, amount: money(b.amount), share: pct(b.share) })),
+              howToRead:
+                'Each month in byMonth is the open invoices on the last day data was pulled for that month, not a rebuilt month end. ' +
+                'It therefore differs from the month-end A/R on the balance sheet, which is what DSO uses. That difference is expected, not an error; say so only if asked or if you show both.',
               byMonth: model.aging.arHistory.map((row) => ({
                 month: row.xLabel,
                 current: money(row.current as number),

@@ -76,7 +76,7 @@ export default async function ViewsPage({
           detail="Press “Build a view” to make one from filters, or ask the assistant — “chart closed-won by lead source for the last six months and save it” — and it will appear here."
         />
       ) : (
-        <div className="grid gap-4 xl:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
           {views.map((view) => (
             <ViewCard key={view.id} view={view} session={context.session} />
           ))}
@@ -111,7 +111,7 @@ function ViewCard({
   }
 
   return (
-    <div className="relative">
+    <div className="relative min-w-0">
       {chart ? (
         <ChartCard {...chart} />
       ) : (
@@ -129,9 +129,9 @@ function ViewCard({
           </span>
         )}
         {view.description && (
-          <span className="truncate text-[10.5px] text-[var(--text-muted)]">{view.description}</span>
+          <span className="min-w-0 truncate text-[10.5px] text-[var(--text-muted)]">{view.description}</span>
         )}
-        <form action={deleteViewAction} className="ml-auto">
+        <form action={deleteViewAction} className="ml-auto shrink-0">
           <input type="hidden" name="id" value={view.id} />
           <button
             type="submit"
