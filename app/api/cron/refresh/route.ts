@@ -1,9 +1,10 @@
 import { NextResponse } from 'next/server';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { getDb, type Database } from '@/lib/db/client';
 import * as t from '@/lib/db/schema';
 import type { SessionUser } from '@/lib/auth/session';
-import { runSlice, syncPlan, SLICE_FETCH_BUDGET_MS, type SyncStep } from '@/lib/etl/ingest';
+import { runSlice, syncPlan, SLICE_FETCH_BUDGET_MS } from '@/lib/etl/ingest';
+import { refreshOrder, type LatestRun } from '@/lib/etl/refresh-order';
 import { runAllChecks, persistFindings } from '@/lib/recon/checks';
 
 export const dynamic = 'force-dynamic';
@@ -18,17 +19,13 @@ export const maxDuration = 60;
  * comes to be built on a month-old pipeline.
  *
  * This cannot pull everything in one firing any more than the button could, and
- * it does not try. Each firing spends its budget on whatever is furthest behind:
- * an interrupted run resumes from its cursor first, then the entity that has
- * gone longest without a refresh. Successive firings converge on a fully current
- * warehouse and then keep it there, and no single firing can time out.
+ * it does not try. Each firing spends its budget on whatever is furthest behind
+ * (lib/etl/refresh-order.ts), and no single firing can time out.
  *
- * How often it fires is a plan limit, not a design choice: Vercel's Hobby tier
- * allows one cron a day, so vercel.json asks for one, and a deployment carrying
- * anything more frequent is REJECTED outright rather than merely ignored. At one
- * firing a day this tops the stalest entities up rather than keeping everything
- * current — the Pull button in Admin is still how a full refresh happens. Raising
- * the schedule in vercel.json is the only change needed on a plan that allows it.
+ * It used to fire once a night, which refreshed a quarter of the sources: a
+ * figure could be three nights old. Vercel's Hobby tier runs one schedule once a
+ * day but allows many schedules, so vercel.json lists the same path at six hours
+ * of the night. Together they bring every source up to date before the morning.
  */
 export async function GET(request: Request) {
   const secret = process.env.CRON_SECRET;
@@ -69,7 +66,7 @@ export async function GET(request: Request) {
       return NextResponse.json({ ok: true, ran: 0, note: 'No source is connected.' });
     }
 
-    for (const step of await orderByStaleness(db, steps)) {
+    for (const step of refreshOrder(steps, await latestRuns(db))) {
       if (Date.now() >= deadline) break;
 
       const outcome = await runSlice(
@@ -168,20 +165,8 @@ async function reportingWindow(db: Database): Promise<{ start: string; end: stri
   return { start, end };
 }
 
-interface RefreshStep extends SyncStep {
-  /** Set when a previous firing left this entity mid-pull. */
-  resumeRunId: string | null;
-}
-
-/**
- * Unfinished pulls first, then whatever was refreshed longest ago.
- *
- * Without this every firing would restart at QuickBooks and the last entities in
- * the list would never be reached — the warehouse would be permanently current
- * at one end and permanently stale at the other, with nothing on screen saying
- * which end you were looking at.
- */
-async function orderByStaleness(db: Database, steps: SyncStep[]): Promise<RefreshStep[]> {
+/** The latest unfinished or finished run of each source, for the order of work. */
+async function latestRuns(db: Database): Promise<Map<string, LatestRun>> {
   const runs = await db
     .select({
       id: t.loadRun.id,
@@ -189,32 +174,17 @@ async function orderByStaleness(db: Database, steps: SyncStep[]): Promise<Refres
       entity: t.loadRun.entity,
       status: t.loadRun.status,
       startedAt: t.loadRun.startedAt,
+      slices: sql<number>`coalesce((${t.loadRun.plan} ->> 'slices')::int, 0)`,
     })
     .from(t.loadRun)
     .where(inArray(t.loadRun.status, ['RUNNING', 'SUCCEEDED']))
     .orderBy(desc(t.loadRun.startedAt))
     .limit(500);
 
-  const latest = new Map<string, (typeof runs)[number]>();
+  const latest = new Map<string, LatestRun>();
   for (const run of runs) {
     const key = `${run.sourceSystem}:${run.entity}`;
-    if (!latest.has(key)) latest.set(key, run);
+    if (!latest.has(key)) latest.set(key, { ...run, slices: Number(run.slices) });
   }
-
-  // The sort below is stable, so entities that have never loaded keep the plan's
-  // own order — which is what makes reference data land before the facts that
-  // read it on a first refresh, HubSpot owners before HubSpot deals above all.
-  return steps
-    .map((step) => {
-      const run = latest.get(`${step.source}:${step.entity}`);
-      const resuming = run?.status === 'RUNNING';
-      return {
-        ...step,
-        resumeRunId: resuming ? run!.id : null,
-        // An entity never loaded is the stalest thing there is.
-        rank: resuming ? -1 : (run?.startedAt?.getTime() ?? 0),
-      };
-    })
-    .sort((a, b) => a.rank - b.rank)
-    .map(({ rank: _rank, ...step }) => step);
+  return latest;
 }
