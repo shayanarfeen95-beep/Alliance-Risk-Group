@@ -1934,7 +1934,7 @@ const getRevenueMix: ToolDefinition = {
         customerHistoryFrom: mix.historyFrom,
         monthsOfHistoryBeforePeriod: mix.monthsOfHistory,
         rule:
-          'Customer = QuickBooks records sharing an account number or a name, counted once; jobs count as parent. ' +
+          'Customer = QuickBooks records sharing an account number or a name, or linked to one account in Account billing, counted once; jobs count as parent. ' +
           (mix.setUpDatesLoaded
             ? 'New logo = first set up in QuickBooks inside the period, with no income in ANY business line before it. A customer set up earlier that bills for the first time now is existing growth.' +
               (mix.importDays.length ? ` Accounts dated ${mix.importDays.join(', ')} were loaded into QuickBooks in bulk that day and already existed, so they are not new logos.` : '')
@@ -2069,6 +2069,7 @@ const getBillingByAccount: ToolDefinition = {
           account: row.account,
           hubspotStages: row.stages.length ? row.stages : [STANDING_LABEL[row.standing]],
           quickBooksCustomer: row.match.customerName,
+          ...(row.match.chosen ? { billedAsAllOf: row.match.chosen.map((customer) => customer.name) } : {}),
           matchedBy: row.match.method,
           ...(row.match.customerId
             ? { billed: money(row.billed), samePeriodLastYear: money(row.billedPriorYear), lastInvoice: row.lastInvoice }

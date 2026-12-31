@@ -231,7 +231,7 @@ function NewLogoNotes({ mix }: { mix: RevenueMix }) {
         <p>
           {formatNumber(doubles.customers, 'count')} new logo{doubles.customers === 1 ? '' : 's'} ({money(doubles.revenue)})
           may be an older client under another name. They are marked in the New logos list; giving both records the same
-          account number in QuickBooks counts them as one.
+          account number in QuickBooks, or ticking both for one account in Account billing, counts them as one.
         </p>
       ) : null}
     </div>

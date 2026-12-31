@@ -11,6 +11,7 @@ import { Fragment, useActionState, useMemo, useState } from 'react';
 import { useFormStatus } from 'react-dom';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { decideAccountMatchAction } from '@/app/(app)/admin/account-actions';
+import { MatchSeveral } from './match-several';
 import { formatNumber } from '@/lib/format';
 import type { CustomerOption } from '@/lib/billing/accounts';
 import type { AccountStanding, OwnerAccountRow } from '@/lib/billing/by-owner';
@@ -201,6 +202,9 @@ function Detail({ row, customers, canMatch }: { row: OwnerAccountRow; customers:
               ? months.map((point) => `${point.month} ${money(point.billed)}`).join(' · ')
               : `Nothing in this period. ${row.lastInvoice ? `Last invoiced ${row.lastInvoice}.` : 'No invoice is held for this customer.'}`}
         </p>
+        {row.match.chosen ? (
+          <p className="text-[var(--text-secondary)]">Billed as {row.match.chosen.length} QuickBooks customers: {row.match.chosen.map((customer) => customer.name).join(' · ')}</p>
+        ) : null}
         {row.match.relatedCustomers?.length ? (
           <p className="text-[var(--text-secondary)]">Also counted, same account number: {row.match.relatedCustomers.join(' · ')}</p>
         ) : null}
@@ -248,6 +252,18 @@ function MatchForms({ row, customers }: { row: OwnerAccountRow; customers: Custo
         {row.match.method === 'REJECTED' ? null : form('__none__', 'No QuickBooks customer')}
         {row.match.method === 'CONFIRMED' || row.match.method === 'REJECTED' ? form('__auto__', 'Back to automatic') : null}
       </div>
+      <details open={row.match.suggestions.length > 1 || Boolean(row.match.chosen)}>
+        <summary className="cursor-pointer font-semibold">Billed as more than one QuickBooks customer?</summary>
+        <div className="mt-2">
+          <MatchSeveral
+            companyId={row.companyId ?? ''}
+            account={row.account}
+            current={row.match.chosen?.map((customer) => customer.id) ?? (row.match.customerId ? [row.match.customerId] : [])}
+            customers={customers}
+            action={action}
+          />
+        </div>
+      </details>
       {state?.error ? <p role="alert" style={{ color: 'var(--status-critical)' }}>{state.error}</p> : null}
       {state?.ok ? <p role="status" style={{ color: 'var(--status-good)' }}>{state.ok}</p> : null}
     </div>

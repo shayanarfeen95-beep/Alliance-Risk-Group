@@ -1,6 +1,6 @@
 import 'server-only';
 import Decimal from 'decimal.js';
-import { and, gte, inArray, sql } from 'drizzle-orm';
+import { and, eq, gte, inArray, ne, sql } from 'drizzle-orm';
 import type { Database } from '@/lib/db/client';
 import { cachedByVersion } from '@/lib/db/versioned-cache';
 import * as t from '@/lib/db/schema';
@@ -76,6 +76,8 @@ export interface AccountMatch {
   method: MatchMethod;
   customerId: string | null;
   customerName: string | null;
+  /** Every customer a person chose, when it is more than one: an account with a QuickBooks record per office. */
+  chosen?: CustomerOption[];
   /** Weaker candidates, offered in Admin and never counted. */
   suggestions: CustomerOption[];
   /**
@@ -444,7 +446,7 @@ export async function loadCustomerBook(db: Database) {
     ]),
   );
   const byId = new Map<string, CustomerRow>(customers.map((customer) => [customer.customerId, customer]));
-  const decided = new Map(decisions.map((row) => [row.companyId, row.qboCustomerId]));
+  const decided = new Map(decisions.map((row) => [row.companyId, row.qboCustomerId ? [row.qboCustomerId, ...row.alsoCustomerIds] : []]));
 
   // A customer's billing includes its sub-customers.
   const children = new Map<string, string[]>();
@@ -473,12 +475,13 @@ export async function loadCustomerBook(db: Database) {
     return number ? (byNumber.get(number) ?? [id]) : [id];
   };
   const suggest = customerMatcher(customers, byId);
+  const chosenIds = (match: AccountMatch) => match.chosen?.map((customer) => customer.id) ?? (match.customerId ? [match.customerId] : []);
 
   return {
     byId,
     siblingsOf,
-    /** Every record billed as this account: same number, and their jobs. */
-    recordsOf: (id: string): string[] => [...new Set(siblingsOf(id).flatMap(subtree))],
+    /** Every record billed as this account: the customers matched, those under the same number, and their jobs. */
+    recordsOf: (match: AccountMatch): string[] => [...new Set(chosenIds(match).flatMap(siblingsOf).flatMap(subtree))],
     /** The first day an invoice is held for. */
     invoicesFrom: invoices[0]?.from?.slice(0, 10) ?? null,
     unavailable:
@@ -491,17 +494,21 @@ export async function loadCustomerBook(db: Database) {
       const made: AccountMatch =
         companyId && decided.has(companyId)
           ? (() => {
-              const customerId = decided.get(companyId) ?? null;
+              const ids = decided.get(companyId) ?? [];
+              const customerId = ids[0] ?? null;
+              const name = (id: string) => byId.get(id)?.displayName ?? id;
               return {
                 method: customerId ? ('CONFIRMED' as const) : ('REJECTED' as const),
                 customerId,
-                customerName: customerId ? (byId.get(customerId)?.displayName ?? customerId) : null,
+                customerName: customerId ? `${name(customerId)}${ids.length > 1 ? ` and ${ids.length - 1} more` : ''}` : null,
+                ...(ids.length > 1 ? { chosen: ids.map((id) => ({ id, name: name(id) })) } : {}),
                 suggestions: [],
               };
             })()
           : suggest(company);
       if (made.customerId) {
-        const related = siblingsOf(made.customerId).filter((id) => id !== made.customerId);
+        const ids = chosenIds(made);
+        const related = [...new Set(ids.flatMap(siblingsOf))].filter((id) => !ids.includes(id));
         if (related.length) made.relatedCustomers = related.map((id) => byId.get(id)?.displayName ?? id);
       }
       return made;
@@ -591,8 +598,7 @@ export async function loadAccountBilling(
     );
   }
 
-  const matchedIds = [...new Set([...matches.values()].map((match) => match.customerId).filter((id): id is string => Boolean(id)))];
-  const treeOf = new Map(matchedIds.map((id) => [id, book.recordsOf(id)]));
+  const treeOf = new Map([...matches].map(([key, match]) => [key, book.recordsOf(match)]));
   const allIds = [...new Set([...treeOf.values()].flat())];
 
   const earliestWon = won.reduce<Date | null>(
@@ -633,9 +639,7 @@ export async function loadAccountBilling(
       return sum.plus(new Decimal(deal.amount).times(Math.min(1, months / CONTRACT_MONTHS)));
     }, new Decimal(0));
 
-    const invoices = match.customerId
-      ? (treeOf.get(match.customerId) ?? []).flatMap((id) => invoicesOf.get(id) ?? [])
-      : [];
+    const invoices = treeOf.get(key)!.flatMap((id) => invoicesOf.get(id) ?? []);
     const sinceWon = invoices.filter((invoice) => invoice.date >= wonOn);
     const yearBefore = day(new Date(new Date(`${wonOn}T00:00:00Z`).getTime() - 365 * DAY_MS));
     const before = invoices.filter((invoice) => invoice.date < wonOn && invoice.date >= yearBefore);
@@ -755,28 +759,41 @@ export async function listCustomerOptions(db: Database): Promise<CustomerOption[
  * Records Westport's decision about which QuickBooks customer an account is.
  *
  * `customerId` null is the explicit answer "no QuickBooks customer"; `auto`
- * withdraws the decision and goes back to the suggested match.
+ * withdraws the decision and goes back to the suggested match. Several ids say
+ * the account is billed as all of them.
  */
 export async function decideAccountMatch(
   db: Database,
   userId: string,
-  decision: { companyId: string; customerId: string | null | 'auto' },
+  decision: { companyId: string; customerId: string | string[] | null | 'auto' },
 ): Promise<void> {
   if (decision.customerId === 'auto') {
     await db.delete(t.mapCompanyCustomer).where(sql`${t.mapCompanyCustomer.companyId} = ${decision.companyId}`);
     return;
   }
-  if (decision.customerId) {
-    const [exists] = await db
+  const ids = decision.customerId === null ? [] : [...new Set([decision.customerId].flat())];
+  if (ids.length) {
+    const held = await db
       .select({ id: t.dimQboCustomer.customerId })
       .from(t.dimQboCustomer)
-      .where(sql`${t.dimQboCustomer.customerId} = ${decision.customerId}`)
-      .limit(1);
-    if (!exists) throw new Error('That QuickBooks customer is not in the customer list — pull QuickBooks customers first.');
+      .where(inArray(t.dimQboCustomer.customerId, ids));
+    if (held.length < ids.length) throw new Error('That QuickBooks customer is not in the customer list — pull QuickBooks customers first.');
+    // Two accounts may be one customer (added up once), but not share only part
+    // of their billing: no total could then count each invoice once.
+    const others = await db.select().from(t.mapCompanyCustomer).where(ne(t.mapCompanyCustomer.companyId, decision.companyId));
+    for (const other of others) {
+      const theirs = other.qboCustomerId ? [other.qboCustomerId, ...other.alsoCustomerIds] : [];
+      const shared = theirs.filter((id) => ids.includes(id));
+      if (shared.length && shared.length < theirs.length && shared.length < ids.length) {
+        const [company] = await db.select({ name: t.factCompany.name }).from(t.factCompany).where(eq(t.factCompany.companyId, other.companyId));
+        throw new Error(`Some of these QuickBooks customers are already part of ${company?.name ?? 'another account'}. Untick them here, or change that account first.`);
+      }
+    }
   }
   const values = {
     companyId: decision.companyId,
-    qboCustomerId: decision.customerId,
+    qboCustomerId: ids[0] ?? null,
+    alsoCustomerIds: ids.slice(1),
     decidedByUserId: userId,
     decidedAt: new Date(),
   };

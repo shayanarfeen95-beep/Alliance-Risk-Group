@@ -142,7 +142,7 @@ export async function loadRevenueMix(
   const last = months[months.length - 1]!;
   const first = months[0]!;
 
-  const [allRows, customers] = await cachedByVersion(db, 'revenue-by-customer', async () =>
+  const [allRows, customers, linked] = await cachedByVersion(db, 'revenue-by-customer', async () =>
     Promise.all([
       db
         .select({
@@ -165,6 +165,7 @@ export async function loadRevenueMix(
           emailDomain: t.dimQboCustomer.emailDomain,
         })
         .from(t.dimQboCustomer),
+      db.select({ first: t.mapCompanyCustomer.qboCustomerId, also: t.mapCompanyCustomer.alsoCustomerIds }).from(t.mapCompanyCustomer),
     ]),
   );
   const rows = allRows.filter((row) => String(row.month).slice(0, 10) <= last);
@@ -178,7 +179,12 @@ export async function loadRevenueMix(
   }
 
   const importDays = bulkImportDays(customers, allRows);
-  const identity = customerIdentity(customers, rows, importDays);
+  const identity = customerIdentity(
+    customers,
+    rows,
+    importDays,
+    linked.flatMap(({ first: id, also }) => (id && also.length ? [[id, ...also]] : [])),
+  );
   const { customerOf } = identity;
 
   const divisionName = new Map(session.bundle.divisions.map((d) => [d.divisionCode, d.divisionName]));
@@ -475,6 +481,8 @@ function customerIdentity(
   customers: CustomerRecord[],
   rows: Array<{ customerId: string; customerName: string | null }>,
   importDays: Set<string>,
+  /** Records a person has said are one account (Account billing). */
+  linked: string[][],
 ) {
   const byId = new Map(customers.map((customer) => [customer.id, customer]));
   const topOf = (id: string): string => {
@@ -514,6 +522,14 @@ function customerIdentity(
       const other = firstWith.get(mark);
       if (other) parent.set(find(record), find(other));
       else firstWith.set(mark, record);
+    }
+  }
+
+  for (const ids of linked) {
+    const held = ids.map(topOf).filter((record) => names.has(record));
+    for (const record of held.slice(1)) {
+      const [a, b] = [find(held[0]!), find(record)];
+      if (a !== b) parent.set(b, a);
     }
   }
 

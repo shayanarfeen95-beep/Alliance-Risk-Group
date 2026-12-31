@@ -156,9 +156,23 @@ export async function loadOwnerAccounts(
   const [priorFrom, priorTo] = [yearEarlier(from), yearEarlier(to)];
   const twelveMonthsAgo = yearEarlier(to);
   const records = new Map<string, string[]>();
-  for (const { match } of accounts) {
-    if (match.customerId && !records.has(match.customerId)) records.set(match.customerId, book.recordsOf(match.customerId));
+  for (const { key, match } of accounts) {
+    if (match.customerId) records.set(key, book.recordsOf(match));
   }
+  // Accounts sharing any QuickBooks record are one for adding up.
+  const group = new Map<string, string>();
+  const rootOf = (id: string): string => {
+    let root = id;
+    while (group.has(root)) root = group.get(root)!;
+    return root;
+  };
+  for (const list of records.values()) {
+    for (const id of list) {
+      const [a, b] = [rootOf(list[0]!), rootOf(id)];
+      if (a !== b) group.set(a < b ? b : a, a < b ? a : b);
+    }
+  }
+  const billingKeyOf = (key: string) => rootOf(records.get(key)![0]!);
   const ids = [...new Set([...records.values()].flat())];
   const invoicesOf = await cachedByVersion(
     db,
@@ -176,7 +190,7 @@ export async function loadOwnerAccounts(
   }
 
   const rows: OwnerAccountRow[] = accounts.map(({ key, companyId, company, deals, match }) => {
-    const invoices = match.customerId ? records.get(match.customerId)!.flatMap((id) => invoicesOf.get(id) ?? []) : [];
+    const invoices = match.customerId ? records.get(key)!.flatMap((id) => invoicesOf.get(id) ?? []) : [];
     const sum = (start: string, end: string) =>
       invoices
         .filter((invoice) => invoice.date >= start && invoice.date < end)
@@ -218,7 +232,7 @@ export async function loadOwnerAccounts(
       lastInvoice,
       monthly: months.map((month) => ({ month, billed: (byMonth.get(month) ?? new Decimal(0)).toNumber() })),
       countedWith: null,
-      billingKey: match.customerId ? [...records.get(match.customerId)!].sort()[0]! : null,
+      billingKey: match.customerId ? billingKeyOf(key) : null,
     };
   });
 

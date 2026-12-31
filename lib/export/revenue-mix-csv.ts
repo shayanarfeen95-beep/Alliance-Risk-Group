@@ -35,7 +35,7 @@ export function revenueMixCsv(
     row([`Customer history from ${mix.historyFrom?.slice(0, 7) ?? '—'}.`]),
     '',
     row(['HOW EACH CUSTOMER IS CLASSIFIED']),
-    row(['1. A customer is a QuickBooks account number: every QuickBooks record starting with the same number (e.g. "9663 - Centrica…" and "9663 - SmartWatt…") is one customer. Records with the same name (ignoring case, punctuation and Inc/LLC) are also one customer. Jobs (sub-customers) count as their parent.']),
+    row(['1. A customer is a QuickBooks account number: every QuickBooks record starting with the same number (e.g. "9663 - Centrica…" and "9663 - SmartWatt…") is one customer. Records with the same name (ignoring case, punctuation and Inc/LLC) are also one customer, and so are records linked to one account in Account billing. Jobs (sub-customers) count as their parent.']),
     row([
       mix.setUpDatesLoaded
         ? `2. NEW LOGO: the customer was first set up in QuickBooks during ${options.periodLabel} and had no income in ANY business line before it. All of its revenue in the period is new-logo revenue. A customer set up earlier that bills for the first time now is existing growth.${mix.importDays.length ? ` Accounts dated ${mix.importDays.join(', ')} were loaded into QuickBooks in bulk that day and already existed, so they are existing.` : ''}`

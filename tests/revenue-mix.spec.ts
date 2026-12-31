@@ -271,6 +271,11 @@ describe('revenue mix', () => {
       expect(find('m0')).toMatchObject({ kind: 'existing', broughtOver: true });
       expect(find('n0')).toMatchObject({ kind: 'new', broughtOver: false });
       expect(mix.total.netNew).toBe(70);
+      // A new record a person has linked to an older client is that client.
+      await other.db.insert(t.mapCompanyCustomer).values({ companyId: 'hub', qboCustomerId: 'm1', alsoCustomerIds: ['n0'] });
+      const linked = await loadRevenueMix(other.db, session, { months: ['2026-01-01', '2026-02-01', '2026-03-01'] as never[] });
+      expect(linked.total.netNew).toBe(0);
+      expect(linked.total.total).toBe(mix.total.total);
       const { classificationOf, setUpLabel } = await import('@/lib/billing/mix-accounts');
       expect(setUpLabel(find('m0'))).toBe('Before 2026-01-06');
       expect(classificationOf(find('m0'), '2026-01')).toMatch(/Already an account when the books were loaded/);

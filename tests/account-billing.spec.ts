@@ -208,6 +208,48 @@ describe('billing on a salesperson’s accounts, at any deal stage', () => {
     expect(model.rows.filter((r) => r.countedWith)).toHaveLength(1);
   });
 
+  it('adds up every QuickBooks customer chosen for one account, once', async () => {
+    const day = '2026-05-05';
+    await conformBatch(harness.db, runId, hubspot('companies', [
+      { id: 'mm', properties: { name: 'Many Offices', hubspot_owner_id: '777' } },
+      { id: 'mm2', properties: { name: 'One Office', hubspot_owner_id: '777' } },
+    ]));
+    await harness.db.insert(t.dimQboCustomer).values(
+      ['Tampa', 'Miami', 'Naples'].map((city, i) => ({ customerId: `M${i}`, displayName: `Many Offices Law (${city})`, active: true })),
+    );
+    await harness.db.insert(t.factInvoice).values(
+      [100, 20, 3].map((amount, i) => ({ invoiceKey: `Invoice:mm${i}`, kind: 'Invoice', customerId: `M${i}`, txnDate: day, billed: String(amount), loadRunId: runId })) as never[],
+    );
+    const petra = async () => (await load(['Petra Rey'])).rows.filter((r) => /Office/.test(r.account));
+    try {
+      const before = (await load(['Petra Rey'])).totals.billed;
+      await decideAccountMatch(harness.db, user.id, { companyId: 'mm', customerId: ['M0', 'M1'] });
+      const many = (await petra()).find((r) => r.account === 'Many Offices')!;
+      expect(many).toMatchObject({ billed: 120, lastInvoice: day, match: { method: 'CONFIRMED', customerName: 'Many Offices Law (Tampa) and 1 more' } });
+      expect(many.match.chosen!.map((c) => c.id)).toEqual(['M0', 'M1']);
+
+      // Another account on one of those records: its billing is shown, and not added again.
+      await decideAccountMatch(harness.db, user.id, { companyId: 'mm2', customerId: 'M1' });
+      const both = await load(['Petra Rey']);
+      expect(both.rows.find((r) => r.account === 'One Office')).toMatchObject({ billed: 20, countedWith: 'Many Offices' });
+      expect(both.totals.billed - before).toBe(120);
+
+      // Sharing only part of each other's billing could not be totalled, so it is refused.
+      await expect(decideAccountMatch(harness.db, user.id, { companyId: 'mm2', customerId: ['M1', 'M2'] })).rejects.toThrow(/already part of Many Offices/);
+      await expect(decideAccountMatch(harness.db, user.id, { companyId: 'mm', customerId: ['M0', 'NOPE'] })).rejects.toThrow(/not in the customer list/);
+
+      // Choosing one again replaces the several.
+      await decideAccountMatch(harness.db, user.id, { companyId: 'mm', customerId: 'M0' });
+      expect((await petra()).find((r) => r.account === 'Many Offices')).toMatchObject({ billed: 100 });
+    } finally {
+      const { inArray } = await import('drizzle-orm');
+      await harness.db.delete(t.mapCompanyCustomer).where(inArray(t.mapCompanyCustomer.companyId, ['mm', 'mm2']));
+      await harness.db.delete(t.factInvoice).where(inArray(t.factInvoice.customerId, ['M0', 'M1', 'M2']));
+      await harness.db.delete(t.dimQboCustomer).where(inArray(t.dimQboCustomer.customerId, ['M0', 'M1', 'M2']));
+      await harness.db.delete(t.factCompany).where(inArray(t.factCompany.companyId, ['mm', 'mm2']));
+    }
+  });
+
   it('gives the dashboard widget and the assistant the same figure', async () => {
     const { runDashboard } = await import('@/lib/dashboards/custom/engine');
     const { parseDashboardSpec } = await import('@/lib/dashboards/custom/spec');

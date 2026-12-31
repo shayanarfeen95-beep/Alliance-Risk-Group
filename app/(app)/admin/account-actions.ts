@@ -24,7 +24,8 @@ export async function decideAccountMatchAction(
   }
 
   const companyId = String(formData.get('companyId') ?? '');
-  const choice = String(formData.get('customerId') ?? '');
+  const choices = formData.getAll('customerId').map(String).filter(Boolean);
+  const choice = choices[0] ?? '';
   if (!companyId) return { error: 'No account was named.' };
   if (!choice) return { error: 'Pick a QuickBooks customer, “No QuickBooks customer”, or “Automatic”.' };
 
@@ -32,7 +33,7 @@ export async function decideAccountMatchAction(
     const db = await getDb();
     await decideAccountMatch(db, user.id, {
       companyId,
-      customerId: choice === '__none__' ? null : choice === '__auto__' ? 'auto' : choice,
+      customerId: choice === '__none__' ? null : choice === '__auto__' ? 'auto' : choices,
     });
   } catch (error) {
     return { error: error instanceof Error ? error.message : 'That match could not be saved.' };
@@ -46,6 +47,8 @@ export async function decideAccountMatchAction(
         ? 'Saved: no QuickBooks customer.'
         : choice === '__auto__'
           ? 'Back to the automatic match.'
-          : 'Match saved.',
+          : choices.length > 1
+            ? `Saved: billed as ${choices.length} QuickBooks customers.`
+            : 'Match saved.',
   };
 }

@@ -1170,6 +1170,8 @@ export const factCustomerRevenue = pgTable(
 export const mapCompanyCustomer = pgTable('map_company_customer', {
   companyId: text('company_id').primaryKey(),
   qboCustomerId: text('qbo_customer_id'),
+  /** The other QuickBooks customers chosen with it: one client, a record per office. */
+  alsoCustomerIds: jsonb('also_customer_ids').$type<string[]>().notNull().default([]),
   decidedByUserId: uuid('decided_by_user_id').references(() => users.id),
   decidedAt: timestamp('decided_at', { withTimezone: true }).notNull().defaultNow(),
 });
