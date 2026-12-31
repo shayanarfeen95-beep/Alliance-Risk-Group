@@ -1,5 +1,5 @@
 import type { MixLine, RevenueMix } from '@/lib/billing/revenue-mix';
-import { classificationOf } from '@/lib/billing/mix-accounts';
+import { classificationOf, setUpLabel } from '@/lib/billing/mix-accounts';
 
 /**
  * The revenue mix, customer by customer, for reconciling to QuickBooks.
@@ -38,7 +38,7 @@ export function revenueMixCsv(
     row(['1. A customer is a QuickBooks account number: every QuickBooks record starting with the same number (e.g. "9663 - Centrica…" and "9663 - SmartWatt…") is one customer. Records with the same name (ignoring case, punctuation and Inc/LLC) are also one customer. Jobs (sub-customers) count as their parent.']),
     row([
       mix.setUpDatesLoaded
-        ? `2. NEW LOGO: the customer was first set up in QuickBooks during ${options.periodLabel} and had no income in ANY business line before it. All of its revenue in the period is new-logo revenue. A customer set up earlier that bills for the first time now is existing growth.`
+        ? `2. NEW LOGO: the customer was first set up in QuickBooks during ${options.periodLabel} and had no income in ANY business line before it. All of its revenue in the period is new-logo revenue. A customer set up earlier that bills for the first time now is existing growth.${mix.importDays.length ? ` Accounts dated ${mix.importDays.join(', ')} were loaded into QuickBooks in bulk that day and already existed, so they are existing.` : ''}`
         : `2. NEW LOGO (PROVISIONAL): the customer had no income in ANY business line in any month before ${options.periodLabel}. QuickBooks set-up dates have not been read yet; once they are, a customer set up before the period is existing.`,
     ]),
     row(['3. EXISTING: every other customer. Per business line:']),
@@ -136,7 +136,7 @@ export function revenueMixCsv(
         isNew ? 0 : customer.priorYear,
         isNew ? 0 : customer.revenue - customer.priorYear,
         isNew ? customer.revenue : 0,
-        customer.setUpOn,
+        setUpLabel(customer),
         classificationOf(customer, (mix.months[0] ?? '').slice(0, 7)),
         customer.possibleMatch,
         ...months.map((month) => customer.byMonth[month] ?? null),

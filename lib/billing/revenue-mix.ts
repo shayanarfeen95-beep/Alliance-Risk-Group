@@ -103,6 +103,8 @@ export interface RevenueMix {
   customers: MixCustomer[];
   /** Whether QuickBooks' set-up dates have been read; false = new logos rest on first-ever income alone. */
   setUpDatesLoaded: boolean;
+  /** Days on which existing accounts were loaded into QuickBooks in bulk: the date is the load's, not the account's. */
+  importDays: string[];
   /** Customers set up before the period that billed for the first time in it: growth, not new logos. */
   firstBilledSetUpEarlier: { customers: number; revenue: number };
   /** New logos that may be an older client under another name. */
@@ -131,6 +133,7 @@ export async function loadRevenueMix(
     topDecline: [],
     customers: [],
     setUpDatesLoaded: false,
+    importDays: [],
     firstBilledSetUpEarlier: { customers: 0, revenue: 0 },
     possibleDuplicates: { customers: 0, revenue: 0 },
     unavailable: null,
@@ -174,7 +177,8 @@ export async function loadRevenueMix(
     };
   }
 
-  const identity = customerIdentity(customers, rows);
+  const importDays = bulkImportDays(customers, allRows);
+  const identity = customerIdentity(customers, rows, importDays);
   const { customerOf } = identity;
 
   const divisionName = new Map(session.bundle.divisions.map((d) => [d.divisionCode, d.divisionName]));
@@ -255,7 +259,10 @@ export async function loadRevenueMix(
     [...customersOverall]
       .filter(([customer, series]) => {
         const setUpOn = identity.setUpOn(customer);
-        return earnedBefore(series) || (setUpOn !== null && setUpOn < first);
+        // An account carried over by a bulk load was there before the load, so
+        // before a period that starts in the month of it.
+        const there = setUpOn !== null && (setUpOn < first || (importDays.has(setUpOn) && setUpOn.slice(0, 7) === first.slice(0, 7)));
+        return earnedBefore(series) || there;
       })
       .map(([customer]) => customer),
   );
@@ -322,6 +329,7 @@ export async function loadRevenueMix(
           priorYear,
           kind,
           setUpOn: identity.setUpOn(customer),
+          broughtOver: importDays.has(identity.setUpOn(customer) ?? ''),
           possibleMatch: kind === 'new' ? identity.possibleMatch(customer) : null,
           firstMonth: (firstBilled.get(customer) ?? first).slice(0, 7),
           firstMonthInLine: inLine.slice(0, 7),
@@ -400,6 +408,7 @@ export async function loadRevenueMix(
       .slice(0, 15),
     customers: customerRows,
     setUpDatesLoaded: identity.datesLoaded,
+    importDays: [...importDays].sort(),
     firstBilledSetUpEarlier: tally((row) => row.kind === 'existing' && row.firstMonth >= first.slice(0, 7)),
     possibleDuplicates: tally((row) => row.kind === 'new' && row.possibleMatch !== null),
     unavailable: null,
@@ -413,6 +422,39 @@ interface CustomerRecord {
   createdOn: string | null;
   webDomain: string | null;
   emailDomain: string | null;
+}
+
+/**
+ * Days whose "created" date is a bulk load of accounts that already existed.
+ *
+ * When a company's books are moved into a new QuickBooks file every customer is
+ * stamped with the day of the move: at ARG, 2,513 of them on 6 January 2026,
+ * 2,208 of which had billed in earlier months. An account cannot bill before it
+ * exists, so a day on which most of a large batch already had is a load, not a
+ * day of new business.
+ */
+export function bulkImportDays(
+  customers: Array<{ id: string; createdOn: string | null }>,
+  rows: Array<{ customerId: string; month: unknown; income: unknown }>,
+): Set<string> {
+  const firstBilled = new Map<string, string>();
+  for (const row of rows) {
+    if (!(Number(row.income) > 0)) continue;
+    const month = String(row.month).slice(0, 7);
+    if (month < (firstBilled.get(row.customerId) ?? '9999')) firstBilled.set(row.customerId, month);
+  }
+  const days = new Map<string, { created: number; billedBefore: number }>();
+  for (const customer of customers) {
+    if (!customer.createdOn) continue;
+    const day = String(customer.createdOn).slice(0, 10);
+    const held = days.get(day) ?? { created: 0, billedBefore: 0 };
+    held.created += 1;
+    if ((firstBilled.get(customer.id) ?? '9999') < day.slice(0, 7)) held.billedBefore += 1;
+    days.set(day, held);
+  }
+  return new Set(
+    [...days].filter(([, { created, billedBefore }]) => created >= 50 && billedBefore * 2 >= created).map(([day]) => day),
+  );
 }
 
 /** The name a record is compared by: number, "(deleted)", brackets and legal form set aside. */
@@ -432,6 +474,7 @@ function comparableName(name: string): string {
 function customerIdentity(
   customers: CustomerRecord[],
   rows: Array<{ customerId: string; customerName: string | null }>,
+  importDays: Set<string>,
 ) {
   const byId = new Map(customers.map((customer) => [customer.id, customer]));
   const topOf = (id: string): string => {
@@ -514,7 +557,7 @@ function customerIdentity(
   const nameOfRoot = (root: string) => names.get(members.get(root)![0]!)!;
   const olderThan = (other: string, root: string) => {
     const [a, b] = [setUp.get(other), setUp.get(root)];
-    return a === undefined || b === undefined || a < b;
+    return a === undefined || b === undefined || a < b || (importDays.has(a) && !importDays.has(b));
   };
 
   return {

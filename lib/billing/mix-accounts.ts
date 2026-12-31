@@ -24,6 +24,8 @@ export interface MixCustomer {
   kind: 'existing' | 'new' | 'lost';
   /** The day the customer was first set up in QuickBooks; null until the customer list has been pulled with it. */
   setUpOn: string | null;
+  /** That day was a bulk load of accounts that already existed, so the account is older than it says. */
+  broughtOver: boolean;
   /** The first month the customer billed anything, in any business line. */
   firstMonth: string;
   /** The first month it billed in this business line. */
@@ -76,19 +78,29 @@ export function accountsAcross(customers: MixCustomer[], lineKeys: string[] | nu
   return [...merged.values()];
 }
 
-const setUp = (row: MixCustomer) => (row.setUpOn ? `Set up in QuickBooks ${row.setUpOn}` : null);
+const setUp = (row: MixCustomer) =>
+  !row.setUpOn
+    ? null
+    : row.broughtOver
+      ? `Already an account when the books were loaded into QuickBooks on ${row.setUpOn}`
+      : `Set up in QuickBooks ${row.setUpOn}`;
+
+/** The set-up day as shown in a list. */
+export const setUpLabel = (row: Pick<MixCustomer, 'setUpOn' | 'broughtOver'>): string | null =>
+  row.setUpOn && row.broughtOver ? `Before ${row.setUpOn}` : row.setUpOn;
 
 /** Why a customer is a new logo, or is not. `from` is the period's first month, YYYY-MM. */
 export function classificationOf(row: MixCustomer, from: string): string {
   if (row.kind === 'new') {
+    if (row.broughtOver) return `First ever billed ${row.firstMonth}. ${setUp(row)}; its own set-up date is not held`;
     return row.setUpOn
       ? `${setUp(row)}, inside the period; first billed ${row.firstMonth}`
       : `First ever billed ${row.firstMonth}; QuickBooks set-up date not read yet`;
   }
   if (row.firstMonth >= from) {
-    return row.setUpOn ? `${setUp(row)}, before the period; first billed ${row.firstMonth}` : `First billed ${row.firstMonth}`;
+    return row.setUpOn ? `${setUp(row)}${row.broughtOver ? '' : ', before the period'}; first billed ${row.firstMonth}` : `First billed ${row.firstMonth}`;
   }
-  return row.setUpOn && row.setUpOn.slice(0, 7) <= row.firstMonth
+  return row.setUpOn && !row.broughtOver && row.setUpOn.slice(0, 7) <= row.firstMonth
     ? `${setUp(row)}; billing since ${row.firstMonth}`
     : `Billing since ${row.firstMonth}`;
 }

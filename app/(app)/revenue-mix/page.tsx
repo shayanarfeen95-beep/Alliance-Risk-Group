@@ -12,7 +12,7 @@ import { divisionGroups, groupLabel } from '@/lib/division-groups';
 import { StatTile } from '@/components/dashboard/stat-tile';
 import { ChartCard } from '@/components/charts/chart-card';
 import { MixLineTable, type MixTableLine } from '@/components/billing/mix-line-table';
-import { classificationOf } from '@/lib/billing/mix-accounts';
+import { classificationOf, setUpLabel } from '@/lib/billing/mix-accounts';
 import { Card, CardHeader, DataTable, Td, Th, Unavailable } from '@/components/ui/primitives';
 
 export const metadata: Metadata = { title: 'Revenue mix' };
@@ -222,6 +222,9 @@ function NewLogoNotes({ mix }: { mix: RevenueMix }) {
           {formatNumber(earlier.customers, 'count')} customer{earlier.customers === 1 ? '' : 's'} ({money(earlier.revenue)})
           billed for the first time this period but {earlier.customers === 1 ? 'was' : 'were'} set up in QuickBooks before
           it, so they are existing growth, not new logos.
+          {mix.importDays.length
+            ? ` Accounts dated ${mix.importDays.join(' and ')} count as already there: QuickBooks was loaded with the existing customer list that day.`
+            : ''}
         </p>
       ) : null}
       {doubles.customers ? (
@@ -452,7 +455,7 @@ function CustomerList({
                 <Td align="left" numeric={false} muted>{row.line}</Td>
                 {mode === 'new' ? null : <Td muted>{money(row.priorYear)}</Td>}
                 <Td>{money(row.revenue)}</Td>
-                {mode === 'new' ? <Td muted>{row.setUpOn ?? 'Not read yet'}</Td> : <Td>{money(row.revenue - row.priorYear)}</Td>}
+                {mode === 'new' ? <Td muted>{setUpLabel(row) ?? 'Not read yet'}</Td> : <Td>{money(row.revenue - row.priorYear)}</Td>}
                 {mode === 'new' ? <Td muted>{row.firstMonth}</Td> : null}
                 {mode === 'new' ? <Td align="left" numeric={false} muted>{classificationOf(row, from ?? '')}</Td> : null}
               </tr>

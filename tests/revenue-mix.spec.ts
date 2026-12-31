@@ -252,6 +252,33 @@ describe('revenue mix', () => {
     }
   }, 180_000);
 
+  it('does not take the day the books were moved for the day an account was set up', async () => {
+    const other = await createTestDb();
+    try {
+      // Sixty old clients stamped with the day of the move, one of which first bills now.
+      const moved = Array.from({ length: 60 }, (_, i) => ({ customerId: `m${i}`, displayName: `Moved client ${i}`, active: true, createdOn: '2026-01-06' }));
+      // And a busy day of genuinely new accounts, none of which had billed before.
+      const batch = Array.from({ length: 60 }, (_, i) => ({ customerId: `n${i}`, displayName: `Fresh account ${i}`, active: true, createdOn: '2026-02-09' }));
+      await other.db.insert(t.dimQboCustomer).values([...moved, ...batch]);
+      await other.db.insert(t.factCustomerRevenue).values([
+        ...moved.slice(1).map((c) => row('2025-02-01', 'c1', 'SHRC', c.customerId, 10)),
+        row('2026-03-01', 'c1', 'SHRC', 'm0', 500),
+        row('2026-02-01', 'c1', 'SHRC', 'n0', 70),
+      ]);
+      const mix = await loadRevenueMix(other.db, session, { months: ['2026-01-01', '2026-02-01', '2026-03-01'] as never[] });
+      expect(mix.importDays).toEqual(['2026-01-06']);
+      const find = (id: string) => mix.customers.find((c) => c.customerId === id)!;
+      expect(find('m0')).toMatchObject({ kind: 'existing', broughtOver: true });
+      expect(find('n0')).toMatchObject({ kind: 'new', broughtOver: false });
+      expect(mix.total.netNew).toBe(70);
+      const { classificationOf, setUpLabel } = await import('@/lib/billing/mix-accounts');
+      expect(setUpLabel(find('m0'))).toBe('Before 2026-01-06');
+      expect(classificationOf(find('m0'), '2026-01')).toMatch(/Already an account when the books were loaded/);
+    } finally {
+      await other.close();
+    }
+  }, 180_000);
+
   it('answers from memory until something is written, then reads again', async () => {
     const before = await loadRevenueMix(harness.db, session, { months });
     await harness.db.insert(t.factCustomerRevenue).values([row('2026-02-01', 'c1', 'SHRC', 'B', 25)]);

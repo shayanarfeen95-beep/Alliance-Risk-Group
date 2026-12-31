@@ -31,7 +31,7 @@ import { executeViewSpec, viewSpecJsonSchema, ViewSpecError } from './viewspec';
 import { evidenceNumbers } from './figure-check';
 import { loadRevenueMix, sumLines } from '@/lib/billing/revenue-mix';
 import { loadOwnerAccounts, STANDING_LABEL } from '@/lib/billing/by-owner';
-import { accountsAcross, accountsIn, classificationOf, MIX_BUCKET_LABELS, MIX_BUCKETS } from '@/lib/billing/mix-accounts';
+import { accountsAcross, accountsIn, classificationOf, setUpLabel, MIX_BUCKET_LABELS, MIX_BUCKETS } from '@/lib/billing/mix-accounts';
 import { divisionGroups, groupLabel } from '@/lib/division-groups';
 import { SHAREPOINT_TOOLS, confirmSharePointPlan } from './sharepoint-tools';
 import { DASHBOARD_TOOLS } from './dashboard-tools';
@@ -1900,7 +1900,7 @@ const getRevenueMix: ToolDefinition = {
       ...(c.alsoIncludes.length ? { sameAccountNumberAlso: c.alsoIncludes } : {}),
       businessLine: c.line,
       revenue: money(c.revenue),
-      setUpInQuickBooks: c.setUpOn ?? 'not read yet',
+      setUpInQuickBooks: setUpLabel(c) ?? 'not read yet',
       ...(c.possibleMatch ? { possibleDuplicateOf: c.possibleMatch } : {}),
     });
     const bucket = MIX_BUCKETS.find((id) => id === input.bucket);
@@ -1919,7 +1919,7 @@ const getRevenueMix: ToolDefinition = {
               amount: money(row.amount),
               thisPeriod: money(row.revenue),
               sameMonthsLastYear: money(row.priorYear),
-              setUpInQuickBooks: row.setUpOn ?? 'not read yet',
+              setUpInQuickBooks: setUpLabel(row) ?? 'not read yet',
               firstBilled: row.firstMonth,
               why: row.reason,
               ...(row.possibleMatch ? { possibleDuplicateOf: row.possibleMatch } : {}),
@@ -1936,7 +1936,8 @@ const getRevenueMix: ToolDefinition = {
         rule:
           'Customer = QuickBooks records sharing an account number or a name, counted once; jobs count as parent. ' +
           (mix.setUpDatesLoaded
-            ? 'New logo = first set up in QuickBooks inside the period, with no income in ANY business line before it. A customer set up earlier that bills for the first time now is existing growth.'
+            ? 'New logo = first set up in QuickBooks inside the period, with no income in ANY business line before it. A customer set up earlier that bills for the first time now is existing growth.' +
+              (mix.importDays.length ? ` Accounts dated ${mix.importDays.join(', ')} were loaded into QuickBooks in bulk that day and already existed, so they are not new logos.` : '')
             : 'New logos are PROVISIONAL: QuickBooks set-up dates have not been read yet, so a customer billing for the first time counts as new. Say so, and that pulling QuickBooks Customers in Admin applies the set-up date.') +
           '  Existing revenue (base) = existing customers\' revenue in the same calendar months last year; existing growth = their revenue now minus that base (net: billing more − billing less − lost). Existing revenue + existing growth + new logos = revenue, for every line and month. ARG Total nets each customer across lines.',
         ...(bucketAccounts ? { accountsInPart: bucketAccounts } : {}),

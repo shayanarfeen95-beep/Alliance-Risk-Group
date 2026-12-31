@@ -23,6 +23,7 @@ import {
   MIX_BUCKETS,
   type MixBucket,
   type MixCustomer,
+  setUpLabel,
 } from '@/lib/billing/mix-accounts';
 
 export interface MixTableLine {
@@ -321,7 +322,7 @@ function BucketPanel({
                       <td className={`${td} tnum text-right font-medium`} style={edge}>{money(row.amount)}</td>
                       {bucket === 'new' ? null : <td className={`${td} tnum text-right text-[var(--text-secondary)]`} style={edge}>{money(row.priorYear)}</td>}
                       <td className={`${td} tnum text-right text-[var(--text-secondary)]`} style={edge}>{money(row.revenue)}</td>
-                      <td className={`${td} tnum whitespace-nowrap text-right text-[var(--text-secondary)]`} style={edge}>{row.setUpOn ?? 'Not read yet'}</td>
+                      <td className={`${td} tnum whitespace-nowrap text-right text-[var(--text-secondary)]`} style={edge}>{setUpLabel(row) ?? 'Not read yet'}</td>
                       <td className={`${td} tnum whitespace-nowrap text-right text-[var(--text-secondary)]`} style={edge}>{row.firstMonth}</td>
                       <td className={`${td} max-w-[280px] text-[11.5px] text-[var(--text-secondary)]`} style={edge}>{row.reason}</td>
                     </tr>
