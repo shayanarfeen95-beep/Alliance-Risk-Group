@@ -21,7 +21,7 @@ import { useTransition } from 'react';
 import { CircleAlert, CircleCheck, Clock, Lock, LockOpen, LoaderCircle } from 'lucide-react';
 import { formatMonth } from '@/lib/semantic/periods';
 import type { ShellData } from '@/lib/dashboards/shell';
-import { resolveRange } from '@/lib/dashboards/range';
+import { openingPreset, resolveRange } from '@/lib/dashboards/range';
 import { ActiveFilters, type ActiveFilter } from './filter-bar';
 import { PeriodControl } from './period-control';
 
@@ -60,7 +60,7 @@ export function GlobalControls({ shell }: { shell: ShellData }) {
   const owner = searchParams.get('owner');
 
   const activeFilters: ActiveFilter[] = [
-    ...(range.preset !== 'ytd' ? [{ param: 'range', label: 'Dates', value: range.label, icon: 'date' as const }] : []),
+    ...(range.preset !== openingPreset() ? [{ param: 'range', label: 'Dates', value: range.label, icon: 'date' as const }] : []),
     ...(owner ? [{ param: 'owner', label: 'Salesperson', value: owner, icon: 'person' as const }] : []),
   ];
 

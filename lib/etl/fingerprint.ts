@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
 import type { Database } from '@/lib/db/client';
 import * as t from '@/lib/db/schema';
-import { monthsInWindow, type FetchWindow, type RawBatch, type SourceConnector } from '@/lib/connectors/types';
+import { businessDay, monthsInWindow, type FetchWindow, type RawBatch, type SourceConnector } from '@/lib/connectors/types';
 import { addMonths, type MonthKey } from '@/lib/semantic/periods';
 
 /**
@@ -89,6 +89,9 @@ const USES_CLASS_MAP = new Set([
   'QBO:budgets',
 ]);
 
+/** Entities whose figures move with the calendar, even when QuickBooks has not changed. */
+const AGES_DAILY = new Set(['QBO:ar_aging', 'QBO:ap_aging']);
+
 /** Months at the end of the window always re-checked: their books are still moving. */
 export const RECENT_MONTHS = 3;
 
@@ -146,8 +149,11 @@ async function classMapSignature(db: Database): Promise<string> {
   return createHash('sha256').update(JSON.stringify(rows)).digest('hex').slice(0, 16);
 }
 
-async function saltFor(db: Database, source: string, entity: string): Promise<string> {
-  return USES_CLASS_MAP.has(`${source}:${entity}`) ? await classMapSignature(db) : '';
+async function saltFor(db: Database, source: string, entity: string, today: Date): Promise<string> {
+  const key = `${source}:${entity}`;
+  const classes = USES_CLASS_MAP.has(key) ? await classMapSignature(db) : '';
+  // The same open invoices are a day later tomorrow, so aging is never unchanged overnight.
+  return AGES_DAILY.has(key) ? `${classes}|${businessDay(today)}` : classes;
 }
 
 async function readPrints(db: Database, source: string, entity: string) {
@@ -225,7 +231,7 @@ export async function planReportMonths(
   const recentFrom = addMonths(thisMonth, -(RECENT_MONTHS - 1));
 
   const importer = prints.get(MAPPING_SCOPE);
-  const signature = contentHash(null, await saltFor(db, source, entity));
+  const signature = contentHash(null, await saltFor(db, source, entity, today));
   if (importer && importer.contentHash !== signature) {
     return {
       months: windowMonths,
@@ -340,7 +346,7 @@ export async function compareBatch(
   }
 
   const prints = await readPrints(db, source, entity);
-  const salt = await saltFor(db, source, entity);
+  const salt = await saltFor(db, source, entity, today);
 
   if (monthly) {
     const kept = [];

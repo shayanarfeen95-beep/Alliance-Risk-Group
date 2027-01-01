@@ -144,6 +144,15 @@ export function daysForPreset(preset: RangePreset, today: Date = new Date()): { 
   }
 }
 
+/**
+ * The period a page opens on when nobody has chosen one: the year to the end of
+ * the last complete month. In January that month is December, so it is the whole
+ * of last year — not a few days of January, which read as revenue of $0.
+ */
+export function openingPreset(today: Date = new Date()): RangePreset {
+  return today.getUTCMonth() === 0 ? 'last_year' : 'ytd';
+}
+
 /** Kept for callers that think in months: the months a preset covers. */
 export function rangeForPreset(preset: RangePreset, _month?: MonthKey, today: Date = new Date()): { from: MonthKey; to: MonthKey } {
   const days = daysForPreset(preset, today);
@@ -172,7 +181,7 @@ export function formatDayLabel(day: string, withYear = true): string {
  *
  * An explicit from/to (days or months) wins; otherwise a named preset (relative
  * to today); otherwise, for an old link that names only a month, January to the
- * end of that month; otherwise year to date. Reversed dates are swapped rather
+ * end of that month; otherwise the opening period. Reversed dates are swapped rather
  * than rejected. Clamped to the history loaded and to the end of this year.
  */
 export function resolveRange(
@@ -208,8 +217,8 @@ export function resolveRange(
     fromDay = `${params.month.slice(0, 4)}-01-01`;
     toDay = lastDayOf(`${params.month.slice(0, 7)}-01` as MonthKey);
   } else {
-    preset = 'ytd';
-    ({ fromDay, toDay } = daysForPreset('ytd', today));
+    preset = openingPreset(today);
+    ({ fromDay, toDay } = daysForPreset(preset, today));
   }
 
   if (fromDay > toDay) [fromDay, toDay] = [toDay, fromDay];

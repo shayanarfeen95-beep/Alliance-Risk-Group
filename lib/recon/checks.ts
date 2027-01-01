@@ -34,6 +34,8 @@ export interface ReconOptions {
   /** Restrict to a window. Omit to check every period in the warehouse. */
   fromMonth?: string;
   toMonth?: string;
+  /** The day the checks run, for the month still in progress. */
+  today?: Date;
 }
 
 const TOL = DOLLAR_TOLERANCE;
@@ -242,12 +244,15 @@ export async function checkDivisionSumsTieToTotal(
     const notYet = activeCodes.filter((code) => (started.find((entry) => entry.divisionCode === code)?.from ?? '') > month);
     const missing = activeCodes.filter((code) => !present.has(code) && !notYet.includes(code));
     const expected = activeCodes.length - notYet.length;
+    // In the first days of a month some divisions have nothing booked yet. That
+    // is the calendar, not a load that failed.
+    const inProgress = missing.length > 0 && month === `${(options.today ?? new Date()).toISOString().slice(0, 7)}-01`;
     findings.push({
       checkId: 'DIVISION_SUMS_TIE_TO_TOTAL',
       checkName: 'All divisions present in period',
       periodMonth: row.periodMonth,
       divisionCode: null,
-      status: missing.length === 0 ? 'PASS' : 'FAIL',
+      status: missing.length === 0 ? 'PASS' : inProgress ? 'NOT_APPLICABLE' : 'FAIL',
       expected: new Decimal(expected),
       actual: new Decimal(expected - missing.length),
       variance: new Decimal(-missing.length),
@@ -256,7 +261,9 @@ export async function checkDivisionSumsTieToTotal(
           ? notYet.length
             ? `Every division that had started reported; ${notYet.join(', ')} began later.`
             : `All ${activeCodes.length} divisions reported.`
-          : `${missing.join(', ')} did not report. ARG Total for this period is incomplete and must not be displayed as a total.`,
+          : inProgress
+            ? `The month has just begun: ${missing.join(', ')} ${missing.length === 1 ? 'has' : 'have'} nothing booked yet.`
+            : `${missing.join(', ')} did not report. ARG Total for this period is incomplete and must not be displayed as a total.`,
     });
   }
 

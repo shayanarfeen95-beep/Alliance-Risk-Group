@@ -42,3 +42,14 @@ it('expects a division from the month it started, and not before', async () => {
   expect(gap[2]).toMatchObject({ status: 'FAIL', detail: expect.stringMatching(/^TP did not report/) });
   expect(gap.filter((finding) => finding.status === 'FAIL')).toHaveLength(1);
 });
+
+it('does not call the month in progress incomplete before every division has booked something', async () => {
+  const months = (await presence()).map((finding) => String(finding.periodMonth).slice(0, 10));
+  const on = async (today: string) =>
+    (await checkDivisionSumsTieToTotal(harness.db, { today: new Date(today) })).find(
+      (finding) => finding.checkName === 'All divisions present in period' && String(finding.periodMonth).slice(0, 10) === months[2],
+    );
+
+  expect(await on(`${months[2]!.slice(0, 7)}-01T12:00:00Z`)).toMatchObject({ status: 'NOT_APPLICABLE', detail: expect.stringMatching(/just begun: TP has nothing/) });
+  expect(await on(`${months[3]!.slice(0, 7)}-01T12:00:00Z`)).toMatchObject({ status: 'FAIL' });
+});

@@ -4,7 +4,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import type { Database } from '@/lib/db/client';
 import * as t from '@/lib/db/schema';
 import { isDepreciationAccount, rollUpGl, type ReportingLine } from './rollup';
-import { lastDayOfMonth, type RawBatch } from '@/lib/connectors/types';
+import { agingDate, type RawBatch } from '@/lib/connectors/types';
 import {
   CONTACT_MQL_ENTERED,
   DEAL_CREATED_BY,
@@ -1318,7 +1318,7 @@ async function conformAging(
   notes: string[],
 ): Promise<number> {
   const label = kind === 'AR' ? 'A/R' : 'A/P';
-  const asOf = lastDayOfMonth(month);
+  const asOf = agingDate(month);
 
   const totals = new Map<string, Map<string, Decimal>>();
   // Every open balance, whatever its class. The company aging is what "Total
@@ -3446,7 +3446,7 @@ async function conformInTransaction(
         notes,
       );
       notes.push(
-        `Aged against ${lastDayOfMonth(snapshotMonth)} from ${transactions.length.toLocaleString()} ` +
+        `Aged against ${agingDate(snapshotMonth)} from ${transactions.length.toLocaleString()} ` +
           `open ${entityName.toLowerCase()}${transactions.length === 1 ? '' : 's'}. This is today's ` +
           `position, not a reconstruction of that month.`,
       );

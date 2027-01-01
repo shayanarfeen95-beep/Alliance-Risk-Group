@@ -37,6 +37,15 @@ describe('one period control: presets and calendar days', () => {
     expect(at({}).toDay).toBe('2026-10-31');
   });
 
+  it('opens on all of last year in January, and January so far only when asked', () => {
+    const january = new Date('2027-01-01T15:00:00Z');
+    const list = ['2027-01-01', '2026-12-01', '2026-01-01'] as const;
+    const on = (params: Parameters<typeof resolveRange>[0]) => resolveRange(params, '2026-12-01', [...list], january);
+    expect(on({})).toMatchObject({ fromDay: '2026-01-01', toDay: '2026-12-31', to: '2026-12-01', preset: 'last_year' });
+    expect(on({ range: 'ytd' })).toMatchObject({ fromDay: '2027-01-01', toDay: '2027-01-01', preset: 'ytd' });
+    expect(resolveRange({}, '2027-01-01', ['2027-02-01', ...list], new Date('2027-02-03T15:00:00Z'))).toMatchObject({ fromDay: '2027-01-01', toDay: '2027-01-31', preset: 'ytd' });
+  });
+
   it('keeps this month and last month as presets', () => {
     expect([at({ range: 'this_month' }).fromDay, at({ range: 'this_month' }).toDay]).toEqual(['2026-11-01', '2026-11-19']);
     expect([at({ range: 'last_month' }).fromDay, at({ range: 'last_month' }).toDay]).toEqual(['2026-10-01', '2026-10-31']);

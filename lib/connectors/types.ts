@@ -227,6 +227,22 @@ export function monthsInWindow(window: FetchWindow): string[] {
   return months;
 }
 
+/** The date in New York, where ARG and its QuickBooks are. */
+export function businessDay(now: Date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York' }).format(now);
+}
+
+/**
+ * The day open invoices and bills are aged against: today while the month is
+ * still running, its last day once it is over. Against the last day of a running
+ * month, everything reads up to thirty days later than it is.
+ */
+export function agingDate(firstOfMonth: string, now: Date = new Date()): string {
+  const today = businessDay(now);
+  const monthEnd = lastDayOfMonth(firstOfMonth);
+  return today < monthEnd ? today : monthEnd;
+}
+
 export function lastDayOfMonth(firstOfMonth: string): string {
   const [year, month] = firstOfMonth.split('-').map(Number) as [number, number];
   const day = new Date(Date.UTC(year, month, 0)).getUTCDate();
